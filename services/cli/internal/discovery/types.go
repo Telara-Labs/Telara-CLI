@@ -16,11 +16,14 @@ const (
 type ScanStatus string
 
 const (
-	ScanOK               ScanStatus = "ScanOK"
-	ScanFileAbsent       ScanStatus = "ScanFileAbsent"
-	ScanParseFailed      ScanStatus = "ScanParseFailed"
-	ScanPermissionDenied ScanStatus = "ScanPermissionDenied"
-	ScanUnsupported      ScanStatus = "ScanUnsupported"
+	ScanOK ScanStatus = "ScanOK"
+	// ScanIdentityMigration retains observed assertions but withholds absence
+	// claims until legacy multi-file identities can be reconciled.
+	ScanIdentityMigration ScanStatus = "ScanIdentityMigration"
+	ScanFileAbsent        ScanStatus = "ScanFileAbsent"
+	ScanParseFailed       ScanStatus = "ScanParseFailed"
+	ScanPermissionDenied  ScanStatus = "ScanPermissionDenied"
+	ScanUnsupported       ScanStatus = "ScanUnsupported"
 )
 
 const (
@@ -48,6 +51,9 @@ type DiscoveredServer struct {
 	rawURL     string
 	rawCommand string
 	rawArgs    []string
+	// sourceLocationKey distinguishes another configuration in the same scope
+	// without putting a device path into the report.
+	sourceLocationKey string
 }
 
 // ConfigScanResult describes scanning one client family and scope pair.

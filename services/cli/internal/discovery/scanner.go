@@ -1,9 +1,12 @@
 package discovery
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/url"
 	"os"
@@ -21,6 +24,9 @@ const (
 	ScopeGlobal  = "global"
 	ScopeProject = "project"
 	ScopeManaged = "managed"
+	// Nested Claude projects share a file with the global config, but need an
+	// independent coverage boundary so a malformed project cannot retire global assets.
+	ScopeClaudeProjects = "nested-projects"
 
 	// Skill roots are their own collection boundary, not the MCP-config scope
 	// under a different name. Reusing ScopeGlobal would make two different
@@ -76,6 +82,9 @@ var readConfigFile = os.ReadFile
 // Scan scans one client/scope pair by name, matching it against the
 // discover:file sources the embedded catalog declares (see catalog.go).
 func Scan(clientFamily, scope string) ConfigScanResult {
+	if clientFamily == ClientClaudeCode && scope == ScopeClaudeProjects {
+		return scanClaudeProjects()
+	}
 	sources, err := fileSources()
 	if err != nil {
 		return ConfigScanResult{
@@ -117,13 +126,12 @@ func ScanAll() []ConfigScanResult {
 	for _, src := range sources {
 		results = append(results, scanCatalogSource(src))
 	}
+	results = append(results, scanClaudeProjects())
 	return results
 }
 
-// scanCatalogSource executes the schema doc's §7 engine loop body for one
-// discover:file source: ONE read against the first present candidate in
-// config_paths, then iterate every declared resource against that single
-// parsed document.
+// scanCatalogSource reads every candidate in a scope. A failed candidate
+// makes the entire scope incomplete, so a partial read cannot retire assets.
 func scanCatalogSource(src catalogFileSource) ConfigScanResult {
 	result := ConfigScanResult{
 		ClientFamily: src.ClientID,
@@ -137,45 +145,84 @@ func scanCatalogSource(src catalogFileSource) ConfigScanResult {
 		return result
 	}
 
-	path, data, format, readErr := readFirstPresentConfigPath(src.ConfigPaths)
-	result.PathClass = PathClass(path)
-
-	if readErr != nil {
-		switch {
-		case errors.Is(readErr, fs.ErrNotExist):
-			result.Status = ScanFileAbsent
-		case errors.Is(readErr, fs.ErrPermission):
-			result.Status = ScanPermissionDenied
-			result.ErrorClass = "permission_denied"
-		default:
-			result.Status = ScanPermissionDenied
-			result.ErrorClass = "read_failed"
+	seen := map[string]bool{}
+	found := false
+	for _, raw := range src.ConfigPaths {
+		path := resolveConfigPath(raw)
+		if seen[path] {
+			continue
 		}
-		return result
-	}
-
-	top, err := parseConfig(data, format)
-	if err != nil {
-		result.Status = ScanParseFailed
-		result.ErrorClass = "parse_error"
-		return result
-	}
-
-	// "This is the case that needs multi-kind": one file read, walked once,
-	// yields BOTH the mcp_client_configuration resource (the file itself)
-	// and one mcp_server_deployment resource per entry under mcpServers —
-	// schema doc §6a.
-	for _, res := range src.Resources {
-		records, dropped := walkResource(res, top, src, path)
-		result.DroppedRecords += dropped
-		result.records = append(result.records, records...)
-		if res.Kind == "mcp_server_deployment" {
-			for _, rec := range records {
-				if rec.Server != nil {
-					result.Servers = append(result.Servers, *rec.Server)
+		seen[path] = true
+		data, err := readConfigFile(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			result.Status, result.ErrorClass = ScanPermissionDenied, "read_failed"
+			if errors.Is(err, fs.ErrPermission) {
+				result.ErrorClass = "permission_denied"
+			}
+			result.PathClass = PathClass(path)
+			return result
+		}
+		format := formatFor(path)
+		if src.ClientID == "cline" {
+			// Cline's settings override may have any filename; its content is JSON.
+			format = configJSON
+		}
+		top, err := parseConfig(data, format)
+		if err != nil {
+			result.Status, result.ErrorClass = ScanParseFailed, "parse_error"
+			result.PathClass = PathClass(path)
+			return result
+		}
+		if !found {
+			result.PathClass = PathClass(path)
+		}
+		found = true
+		location := ""
+		if len(src.ConfigPaths) > 1 {
+			// Keep all new file-specific observations separate from legacy
+			// pathless IDs until their provenance has been reconciled.
+			sum := sha256.Sum256([]byte(raw))
+			location = fmt.Sprintf("%x", sum[:])
+		}
+		for _, res := range src.Resources {
+			records, dropped := walkResource(res, top, src, path)
+			result.DroppedRecords += dropped
+			result.records = append(result.records, records...)
+			if res.Kind == "mcp_server_deployment" {
+				for _, rec := range records {
+					if rec.Server != nil {
+						srv := *rec.Server
+						srv.sourceLocationKey = location
+						result.Servers = append(result.Servers, srv)
+					}
 				}
 			}
 		}
+	}
+	if !found {
+		result.Status = ScanFileAbsent
+		if len(src.ConfigPaths) > 1 {
+			result.Status, result.ErrorClass = ScanIdentityMigration, "identity_migration_pending"
+		}
+		return result
+	}
+	if result.DroppedRecords != 0 {
+		result.Status, result.ErrorClass = ScanParseFailed, "unreadable_resource_records"
+		return result
+	}
+	// Names are user-controlled and may contain the identity separator. Do
+	// not emit ambiguous IDs or let the scope authorize withdrawals.
+	ids := make(map[string]bool, len(result.Servers))
+	for _, server := range result.Servers {
+		id := serverAssertionID(sourceScopeKey(src.ClientID, src.Scope), server)
+		if ids[id] {
+			result.Status, result.ErrorClass = ScanParseFailed, "duplicate_assertion_id"
+			return result
+		}
+		ids[id] = true
 	}
 
 	if src.ClientID == ClientClaudeCode && len(result.Servers) > 0 {
@@ -186,6 +233,9 @@ func scanCatalogSource(src catalogFileSource) ConfigScanResult {
 		}
 	}
 	result.Status = ScanOK
+	if len(src.ConfigPaths) > 1 {
+		result.Status, result.ErrorClass = ScanIdentityMigration, "identity_migration_pending"
+	}
 	return result
 }
 
@@ -224,7 +274,7 @@ func walkResource(res aiEstateResourceSpec, top map[string]interface{}, src cata
 	// dot-path traversal — see sourcegraph_cody.yaml's "amp.mcpServers",
 	// which is one literal key containing a dot, not a nested path).
 	raw, present := top[res.ItemsPath]
-	if !present || raw == nil {
+	if !present {
 		// Nothing under this path in THIS file — not an error, zero records
 		// from this resource (e.g. a config with no mcpServers key at all).
 		return nil, 0
@@ -247,7 +297,7 @@ func walkResource(res aiEstateResourceSpec, top map[string]interface{}, src cata
 		// ... or a JSON object keyed by the record's own identity").
 		return walkResourceListItems(res, typed, src, path)
 	default:
-		return nil, 0
+		return nil, 1
 	}
 }
 
@@ -261,7 +311,11 @@ func walkResourceObjectItems(res aiEstateResourceSpec, items map[string]interfac
 	sort.Strings(keys)
 
 	for _, key := range keys {
-		entry, _ := mapValue(items, key)
+		entry, ok := mapValue(items, key)
+		if !ok {
+			dropped++
+			continue
+		}
 		get := pseudoFieldResolver(entry, key, src, path)
 		id, ok := resolveIdentity(res, get)
 		if !ok {
@@ -464,37 +518,18 @@ func formatFor(path string) configFormat {
 	return configJSON
 }
 
-// readFirstPresentConfigPath tries each candidate in order and returns the
-// first one that exists, reading it exactly once. This replaces the old
-// runtime.GOOS switch claudeManagedPath() used to pick one managed path:
-// the catalog now lists all platform candidates on one source, and since
-// each is an OS-namespaced absolute path (/Library/..., /etc/...,
-// C:\ProgramData\...), at most one can plausibly exist on any given machine
-// — no GOOS branch is needed to choose among them. A real (non-ErrNotExist)
-// failure on any candidate is returned immediately rather than masked by
-// trying the next one.
-func readFirstPresentConfigPath(rawPaths []string) (resolvedPath string, data []byte, format configFormat, readErr error) {
-	for _, raw := range rawPaths {
-		resolved := resolveConfigPath(raw)
-		resolvedPath = resolved
-		d, err := readConfigFile(resolved)
-		if err == nil {
-			return resolved, d, formatFor(resolved), nil
-		}
-		if !errors.Is(err, fs.ErrNotExist) {
-			return resolved, nil, formatFor(resolved), err
-		}
-		readErr = err
-	}
-	return resolvedPath, nil, "", readErr
-}
-
 func parseConfig(data []byte, format configFormat) (map[string]interface{}, error) {
 	var top map[string]interface{}
 	switch format {
 	case configJSON:
+		if err := rejectDuplicateJSONKeys(data); err != nil {
+			return nil, err
+		}
 		if err := json.Unmarshal(data, &top); err != nil {
 			return nil, err
+		}
+		if top == nil {
+			return nil, fmt.Errorf("JSON configuration must be an object")
 		}
 	case configTOML:
 		if err := toml.Unmarshal(data, &top); err != nil {
@@ -520,6 +555,58 @@ func parseConfig(data []byte, format configFormat) (map[string]interface{}, erro
 		return map[string]interface{}{}, nil
 	}
 	return top, nil
+}
+
+// rejectDuplicateJSONKeys checks the entire document, including nested
+// server objects. encoding/json otherwise silently keeps the last duplicate.
+func rejectDuplicateJSONKeys(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	var value func() error
+	value = func() error {
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		delim, ok := tok.(json.Delim)
+		if !ok {
+			return nil
+		}
+		switch delim {
+		case '{':
+			seen := map[string]bool{}
+			for dec.More() {
+				key, err := dec.Token()
+				if err != nil {
+					return err
+				}
+				name, ok := key.(string)
+				if !ok || seen[name] {
+					return fmt.Errorf("duplicate or invalid JSON object key")
+				}
+				seen[name] = true
+				if err := value(); err != nil {
+					return err
+				}
+			}
+		case '[':
+			for dec.More() {
+				if err := value(); err != nil {
+					return err
+				}
+			}
+		default:
+			return fmt.Errorf("unexpected JSON delimiter")
+		}
+		_, err = dec.Token()
+		return err
+	}
+	if err := value(); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return fmt.Errorf("trailing data after JSON configuration")
+	}
+	return nil
 }
 
 func discoverServer(name string, entry map[string]interface{}) DiscoveredServer {

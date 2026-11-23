@@ -19,6 +19,149 @@ const claudeJSON = `{
   "projects": {"/tmp/x": {"mcpServers": {"github": {"command": "local"}}}}
 }`
 
+func TestSyncProcessesTOMLJSONAndYAML(t *testing.T) {
+	home := t.TempDir()
+	tomlPath := filepath.Join(home, ".codex", "config.toml")
+	yamlPath := filepath.Join(home, ".continue", "config.yaml")
+	jsonPath := filepath.Join(home, ".claude.json")
+	tomlBody := "[mcp_servers.github]\ncommand = 'server'\n"
+	yamlBody := "mcpServers:\n  - name: github\n    command: server\n"
+	write(t, tomlPath, tomlBody)
+	write(t, yamlPath, yamlBody)
+	write(t, jsonPath, claudeJSON)
+	actions, err := Sync(home, map[string]bool{"github": true}, time.Now())
+	if err != nil {
+		t.Fatalf("quarantine: %v", err)
+	}
+	if len(actions) != 4 {
+		t.Fatalf("all four entries should be quarantined, actions=%v", actions)
+	}
+	got, readErr := os.ReadFile(tomlPath)
+	if readErr != nil || strings.Contains(string(got), "[mcp_servers.github]") {
+		t.Fatalf("TOML server remains configured: %s %v", got, readErr)
+	}
+	yamlData, readErr := os.ReadFile(yamlPath)
+	if readErr != nil || strings.Contains(string(yamlData), "name: github") {
+		t.Fatalf("YAML entry still configured: %s %v", yamlData, readErr)
+	}
+}
+
+func TestSyncQuarantinesGlobalAndProjectFilesSeparately(t *testing.T) {
+	home := t.TempDir()
+	project := t.TempDir()
+	t.Chdir(project)
+	globalPath := filepath.Join(home, ".config", "amp", "settings.jsonc")
+	projectPath := filepath.Join(project, ".cursor", "mcp.json")
+	write(t, globalPath, "// comment\n{\"amp.mcpServers\":{\"github\":{\"command\":\"server\"}}}")
+	write(t, projectPath, `{"mcpServers":{"github":{"command":"server"}}}`)
+	actions, err := Sync(home, map[string]bool{"github": true}, time.Now())
+	if err != nil || len(actions) != 2 {
+		t.Fatalf("expected global and project quarantine: actions=%v err=%v", actions, err)
+	}
+	for _, action := range actions {
+		rec, err := ReadRecord(action.Record)
+		if err != nil || rec.Project != (action.Path == projectPath) {
+			t.Fatalf("wrong scope: %+v, %v", rec, err)
+		}
+	}
+	otherProject := t.TempDir()
+	t.Chdir(otherProject)
+	actions, err = Sync(home, nil, time.Now())
+	if err != nil || len(actions) != 2 {
+		t.Fatalf("restore original paths: %v %v", actions, err)
+	}
+	for _, path := range []string{globalPath, projectPath} {
+		data, err := os.ReadFile(path)
+		if err != nil || !strings.Contains(string(data), `"github"`) {
+			t.Fatalf("restore %s: %s %v", path, data, err)
+		}
+	}
+}
+
+func TestAmpLiteralDottedKeyQuarantineAndRestore(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".config", "amp", "settings.json")
+	write(t, path, `{"amp.notifications.enabled":true,"amp.mcpServers":{"github":{"command":"server","env":{"TOKEN":"secret"}},"other":{"command":"other"}}}`)
+	acts, err := Sync(home, map[string]bool{"github": true}, time.Now())
+	if err != nil || len(acts) != 1 || acts[0].Kind != "quarantined" {
+		t.Fatalf("quarantine actions=%v err=%v", acts, err)
+	}
+	read := func() map[string]json.RawMessage {
+		t.Helper()
+		b, readErr := os.ReadFile(path)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		var doc map[string]json.RawMessage
+		if err := json.Unmarshal(b, &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	doc := read()
+	var items map[string]json.RawMessage
+	if err := json.Unmarshal(doc["amp.mcpServers"], &items); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := items["github"]; ok || len(items) != 1 || string(doc["amp.notifications.enabled"]) != "true" {
+		t.Fatalf("unexpected quarantined document: %s", doc["amp.mcpServers"])
+	}
+	acts, err = Sync(home, nil, time.Now())
+	if err != nil || len(acts) != 1 || acts[0].Kind != "reinstated" {
+		t.Fatalf("restore actions=%v err=%v", acts, err)
+	}
+	doc = read()
+	if err := json.Unmarshal(doc["amp.mcpServers"], &items); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(items["github"]), "secret") || len(items) != 2 || string(doc["amp.notifications.enabled"]) != "true" {
+		t.Fatalf("unexpected restored document: %s", doc["amp.mcpServers"])
+	}
+}
+
+func TestAmpStrictJSONCQuarantineAndRestore(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".config", "amp", "settings.jsonc")
+	write(t, path, `{"amp.mcpServers":{"github":{"command":"server"}},"other":true}`)
+	acts, err := Sync(home, map[string]bool{"github": true}, time.Now())
+	if err != nil || len(acts) != 1 || acts[0].Kind != "quarantined" {
+		t.Fatalf("quarantine=%v err=%v", acts, err)
+	}
+	acts, err = Sync(home, nil, time.Now())
+	if err != nil || len(acts) != 1 || acts[0].Kind != "reinstated" {
+		t.Fatalf("restore=%v err=%v", acts, err)
+	}
+	b, err := os.ReadFile(path)
+	var doc map[string]json.RawMessage
+	parseErr := json.Unmarshal(b, &doc)
+	if err != nil || parseErr != nil || !strings.Contains(string(doc["amp.mcpServers"]), `"github"`) || string(doc["other"]) != "true" {
+		t.Fatalf("restored=%s err=%v", b, err)
+	}
+}
+
+func TestCommentedJSONCQuarantineAndRestore(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".config", "amp", "settings.jsonc")
+	original := "// comment\n{\"amp.mcpServers\":{\"github\":{\"command\":\"server\"}}}"
+	write(t, path, original)
+	actions, err := Sync(home, map[string]bool{"github": true}, time.Now())
+	if err != nil || len(actions) != 1 || actions[0].Kind != "quarantined" {
+		t.Fatalf("quarantine actions=%v err=%v", actions, err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(got), "// comment") || strings.Contains(string(got), `"github"`) {
+		t.Fatalf("quarantine output=%s err=%v", got, err)
+	}
+	actions, err = Sync(home, nil, time.Now())
+	if err != nil || len(actions) != 1 || actions[0].Kind != "reinstated" {
+		t.Fatalf("restore actions=%v err=%v", actions, err)
+	}
+	got, err = os.ReadFile(path)
+	if err != nil || !strings.Contains(string(got), "// comment") || !strings.Contains(string(got), `"github"`) {
+		t.Fatalf("restore output=%s err=%v", got, err)
+	}
+}
+
 func write(t *testing.T, path, body string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -44,6 +187,107 @@ func servers(t *testing.T, path string) map[string]json.RawMessage {
 	return doc.MCPServers
 }
 
+func TestQuarantineRoundTripNamesUnsafeForFilenames(t *testing.T) {
+	for _, name := range []string{"../../outside", `..\..\outside`, "name\x00other"} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			path := filepath.Join(home, ".claude.json")
+			body, err := json.Marshal(map[string]any{"mcpServers": map[string]any{name: map[string]string{"command": "example"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(t, path, string(body))
+			actions, err := Sync(home, map[string]bool{name: true}, time.Now())
+			if err != nil || len(actions) != 1 || actions[0].Kind != "quarantined" {
+				t.Fatalf("expected quarantine, got actions=%+v err=%v", actions, err)
+			}
+			if filepath.Dir(actions[0].Record) != Root(home) {
+				t.Fatalf("record outside quarantine directory: %q", actions[0].Record)
+			}
+			if _, ok := servers(t, path)[name]; ok {
+				t.Fatal("blocked server entry remains configured")
+			}
+			actions, err = Sync(home, nil, time.Now())
+			if err != nil || len(actions) != 1 || actions[0].Kind != "reinstated" {
+				t.Fatalf("expected reinstatement, got actions=%+v err=%v", actions, err)
+			}
+			if _, ok := servers(t, path)[name]; !ok {
+				t.Fatal("server entry was not restored")
+			}
+		})
+	}
+}
+
+func TestQuarantineReportsOnlyEntriesActuallyRemovedOnRecordConflict(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".claude.json")
+	write(t, path, `{"mcpServers":{"first":{"command":"first"},"second":{"command":"second"}}}`)
+	_, err := writeRecord(home, Record{Server: "second", Key: "second", ClientID: "claude-code", Path: path, ItemsKey: "mcpServers", Entry: json.RawMessage(`{"command":"old"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	actions, err := Sync(home, map[string]bool{"first": true, "second": true}, time.Now())
+	if err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("expected record conflict, got actions=%+v err=%v", actions, err)
+	}
+	if len(actions) != 1 || actions[0].Server != "first" || actions[0].Kind != "quarantined" {
+		t.Fatalf("unexpected actions: %+v", actions)
+	}
+	got := servers(t, path)
+	if _, ok := got["first"]; ok {
+		t.Fatal("reported entry remains configured")
+	}
+	if _, ok := got["second"]; !ok {
+		t.Fatal("conflicting entry was removed")
+	}
+}
+
+func TestQuarantineResumesAfterRecordWrittenBeforeClientUpdate(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".claude.json")
+	write(t, path, `{"mcpServers":{"github":{"command":"original"}}}`)
+	_, err := writeRecord(home, Record{Server: "github", Key: "github", ClientID: "claude-code", Path: path, ItemsKey: "mcpServers", Entry: json.RawMessage(`{"command":"original"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	actions, err := Sync(home, map[string]bool{"github": true}, time.Now())
+	if err != nil || len(actions) != 1 || actions[0].Kind != "quarantined" {
+		t.Fatalf("expected resumed quarantine, got actions=%+v err=%v", actions, err)
+	}
+	if _, ok := servers(t, path)["github"]; ok {
+		t.Fatal("blocked entry remains configured")
+	}
+	actions, err = Sync(home, nil, time.Now())
+	if err != nil || len(actions) != 1 || actions[0].Kind != "reinstated" {
+		t.Fatalf("expected reinstatement, got actions=%+v err=%v", actions, err)
+	}
+	var restored map[string]string
+	if err := json.Unmarshal(servers(t, path)["github"], &restored); err != nil || restored["command"] != "original" {
+		t.Fatal("original entry was not restored")
+	}
+}
+
+func TestRecordCreationDoesNotOverwriteConcurrentWriter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "record.json")
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for _, body := range []string{"first", "second"} {
+		go func(body string) {
+			<-start
+			results <- writeRecordExclusive(path, []byte(body))
+		}(body)
+	}
+	close(start)
+	a, b := <-results, <-results
+	if (a == nil) == (b == nil) {
+		t.Fatalf("want one successful writer and one refusal, got %v and %v", a, b)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || (string(data) != "first" && string(data) != "second") {
+		t.Fatalf("unexpected record %q: %v", data, err)
+	}
+}
+
 func TestQuarantineAndReinstateRoundTrip(t *testing.T) {
 	home := t.TempDir()
 	claude := filepath.Join(home, ".claude.json")
@@ -57,8 +301,8 @@ func TestQuarantineAndReinstateRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(actions) != 3 {
-		t.Fatalf("want 3 quarantined (claude github, claude Linear, cursor linear), got %+v", actions)
+	if len(actions) != 4 {
+		t.Fatalf("want 4 quarantined including nested project, got %+v", actions)
 	}
 	got := servers(t, claude)
 	if _, ok := got["github"]; ok {
@@ -70,15 +314,15 @@ func TestQuarantineAndReinstateRoundTrip(t *testing.T) {
 	if _, ok := got["notes"]; !ok {
 		t.Fatal("an unblocked server was removed")
 	}
-	if !strings.Contains(mustRead(t, claude), `"numStartups": 12`) || !strings.Contains(mustRead(t, claude), `"command": "local"`) {
-		t.Fatal("unrelated content or the project-level entry changed")
+	if !strings.Contains(mustRead(t, claude), `"numStartups": 12`) || strings.Contains(mustRead(t, claude), `"command": "local"`) {
+		t.Fatal("unrelated content changed or the project-level entry remained")
 	}
 	if len(servers(t, cursor)) != 0 {
 		t.Fatal("cursor linear still configured")
 	}
 	recs, _ := os.ReadDir(Root(home))
-	if len(recs) != 3 {
-		t.Fatalf("want 3 records, got %d", len(recs))
+	if len(recs) != 4 {
+		t.Fatalf("want 4 records, got %d", len(recs))
 	}
 	for _, r := range recs {
 		st, _ := os.Stat(filepath.Join(Root(home), r.Name()))
@@ -166,16 +410,78 @@ func TestInvalidClientFileIsReportedAndLeftAlone(t *testing.T) {
 	}
 }
 
+func TestAmbiguousServerObjectsAreReportedAndLeftAlone(t *testing.T) {
+	for _, body := range []string{
+		`{"mcpServers": ["github"]}`,
+		`{"mcpServers": null}`,
+		`{"mcpServers": {"github": {}, "github": {"command": "other"}}}`,
+		`{"mcpServers": {}, "mcpServers": {"github": {}}}`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			home := t.TempDir()
+			path := filepath.Join(home, ".cursor", "mcp.json")
+			write(t, path, body)
+			if _, err := Sync(home, map[string]bool{"github": true}, time.Now()); err == nil || !strings.Contains(err.Error(), path) {
+				t.Fatalf("expected an error naming the unreadable file, got %v", err)
+			}
+			if got := mustRead(t, path); got != body {
+				t.Fatalf("ambiguous configuration changed: %s", got)
+			}
+		})
+	}
+}
+
 func TestParseBlocklist(t *testing.T) {
-	got, err := ParseBlocklist(`["github", " linear ", ""]`)
+	got, err := ParseBlocklist(`["GitHub", " linear "]`)
 	if err != nil || !got["github"] || !got["linear"] || len(got) != 2 {
 		t.Fatalf("%v %v", got, err)
 	}
 	if got, err := ParseBlocklist(""); err != nil || len(got) != 0 {
 		t.Fatal("empty setting is an empty blocklist")
 	}
-	if _, err := ParseBlocklist(`{"a":1}`); err == nil {
-		t.Fatal("non-array accepted")
+	for _, value := range []string{`null`, `{"a":1}`, `[null]`, `[""]`, `["  "]`, `["github",42]`, `["github",null]`} {
+		if got, err := ParseBlocklist(value); err == nil || got != nil {
+			t.Errorf("invalid policy %s returned %v, %v", value, got, err)
+		}
+	}
+}
+
+func TestMixedCaseBlocklistDoesNotReinstateBlockedServer(t *testing.T) {
+	home := t.TempDir()
+	cursor := filepath.Join(home, ".cursor", "mcp.json")
+	write(t, cursor, `{"mcpServers":{"GitHub":{"command":"test"}}}`)
+	blocked, err := ParseBlocklist(`["GitHub"]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Sync(home, blocked, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Sync(home, blocked, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := servers(t, cursor)["GitHub"]; ok {
+		t.Fatal("still-blocked server was restored")
+	}
+}
+
+func TestQuarantineClineCustomSettingsPath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	custom := filepath.Join(home, "custom", "settings-without-extension")
+	t.Setenv("CLINE_MCP_SETTINGS_PATH", custom)
+	write(t, custom, `{"mcpServers":{"blocked":{"command":"example"}}}`)
+	if _, err := Sync(home, map[string]bool{"blocked": true}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := servers(t, custom)["blocked"]; ok {
+		t.Fatal("Cline custom server remained configured")
+	}
+	if _, err := Sync(home, map[string]bool{}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := servers(t, custom)["blocked"]; !ok {
+		t.Fatal("Cline custom server was not restored")
 	}
 }
 

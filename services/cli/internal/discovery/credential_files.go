@@ -19,7 +19,7 @@ func CredentialTOMLFiles(homeDir string) []MCPConfigFile {
 	sources, _ := fileSources()
 	var out []MCPConfigFile
 	for _, src := range sources {
-		if src.Scope != ScopeGlobal {
+		if src.Scope != ScopeGlobal || src.ClientID == "cline" {
 			continue
 		}
 		for _, res := range src.Resources {
@@ -84,7 +84,7 @@ func CredentialYAMLFiles(homeDir string) []MCPConfigFile {
 		}
 	}
 	for _, src := range sources {
-		if src.Scope != ScopeGlobal {
+		if src.Scope != ScopeGlobal || src.ClientID == "cline" {
 			continue
 		}
 		for _, res := range src.Resources {

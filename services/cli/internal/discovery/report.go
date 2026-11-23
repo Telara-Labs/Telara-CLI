@@ -173,7 +173,7 @@ func wireCollectionStatus(s ScanStatus) string {
 		return WireCollectionComplete
 	case ScanParseFailed, ScanPermissionDenied:
 		return WireCollectionFailed
-	case ScanUnsupported:
+	case ScanUnsupported, ScanIdentityMigration:
 		return WireCollectionPartial
 	default:
 		return WireCollectionFailed
@@ -231,7 +231,7 @@ func BuildReport(
 		// A scope we could not read tells us nothing about its contents. Any
 		// servers on a non-OK result would be partial garbage, so they are not
 		// promoted into assertions.
-		if result.Status != ScanOK {
+		if result.Status != ScanOK && result.Status != ScanIdentityMigration {
 			continue
 		}
 
@@ -277,12 +277,13 @@ func BuildReport(
 		}
 
 		for _, server := range result.Servers {
+			assertionID := serverAssertionID(scopeKey, server)
 			report.ResourceAssertions = append(report.ResourceAssertions, ResourceAssertion{
 				SourceScope: scopeKey,
 				// Instance-level identity: the same logical server configured by
 				// two employees must remain two assertions, so the scope is part
 				// of the key rather than the server name alone.
-				SourceAssertionID:   fmt.Sprintf("%s|%s", scopeKey, server.ServerName),
+				SourceAssertionID:   assertionID,
 				ProviderNamespace:   result.ClientFamily,
 				ResourceKind:        ResourceKindMCPClientConfiguration,
 				ServerName:          server.ServerName,
@@ -316,6 +317,14 @@ func BuildReport(
 	})
 
 	return report
+}
+
+func serverAssertionID(scopeKey string, server DiscoveredServer) string {
+	id := fmt.Sprintf("%s|%s", scopeKey, server.ServerName)
+	if server.sourceLocationKey != "" {
+		id += "|" + server.sourceLocationKey
+	}
+	return id
 }
 
 // safeSkillReportDescription excludes optional prose that the service's

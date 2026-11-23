@@ -1,6 +1,10 @@
 package discovery
 
-import "sort"
+import (
+	"os"
+	"path/filepath"
+	"sort"
+)
 
 // catalogFileSource is one local configuration source that the CLI can scan.
 //
@@ -34,6 +38,34 @@ type aiEstateResourceSpec struct {
 // makes the immutable definitions safe for tests and future callers.
 func fileSources() ([]catalogFileSource, error) {
 	sources := cliFileSources()
+	// Cline may store its CLI MCP settings outside the default location.
+	// This is the vendor's existing override, not a Telara setting.
+	if custom := os.Getenv("CLINE_MCP_SETTINGS_PATH"); custom != "" {
+		for i := range sources {
+			if sources[i].ClientID == "cline" && sources[i].Scope == ScopeGlobal {
+				sources[i].ConfigPaths = append(sources[i].ConfigPaths, custom)
+			}
+		}
+	}
+	// Goose's configured directory must match the paths the device quarantine
+	// and credential scanner inspect. Distinct files use migration-safe
+	// per-path identities and must not authorize withdrawal of legacy IDs.
+	for i := range sources {
+		if sources[i].ClientID != ClientGoose || sources[i].Scope != ScopeGlobal {
+			continue
+		}
+		seen := map[string]bool{}
+		for _, path := range sources[i].ConfigPaths {
+			seen[filepath.Clean(resolveConfigPath(path))] = true
+		}
+		for _, dir := range gooseConfigDirs() {
+			path := filepath.Join(dir, "config.yaml")
+			if !seen[filepath.Clean(path)] {
+				sources[i].ConfigPaths = append(sources[i].ConfigPaths, path)
+				seen[filepath.Clean(path)] = true
+			}
+		}
+	}
 	sortCatalogFileSources(sources)
 	return sources, nil
 }
@@ -53,8 +85,8 @@ func cliFileSources() []catalogFileSource {
 		mcpObjectSource("amazon_q", ClientAmazonQ, ScopeProject, []string{".amazonq/mcp.json"}, "mcpServers"),
 		mcpObjectSource("claude_code", ClientClaudeCode, ScopeGlobal, []string{"~/.claude.json"}, "mcpServers"),
 		mcpObjectSource("claude_code", ClientClaudeCode, ScopeProject, []string{".mcp.json"}, "mcpServers"),
-		mcpObjectSource("claude_code", ClientClaudeCode, ScopeManaged, []string{"/Library/Application Support/ClaudeCode/managed-mcp.json", "/etc/claude-code/managed-mcp.json", "C:\\ProgramData\\ClaudeCode\\managed-mcp.json"}, "mcpServers"),
-		mcpObjectSource("cline", "cline", ScopeGlobal, []string{"~/.cline/mcp.json"}, "mcpServers"),
+		mcpObjectSource("claude_code", ClientClaudeCode, ScopeManaged, []string{"/Library/Application Support/ClaudeCode/managed-mcp.json", "/etc/claude-code/managed-mcp.json", "C:\\ProgramData\\ClaudeCode\\managed-mcp.json", "C:\\Program Files\\ClaudeCode\\managed-mcp.json"}, "mcpServers"),
+		mcpObjectSource("cline", "cline", ScopeGlobal, []string{"~/.cline/mcp.json", "~/.cline/data/settings/cline_mcp_settings.json"}, "mcpServers"),
 		mcpListSource("continue_dev", "continue_dev", ScopeGlobal, []string{"~/.continue/config.yaml"}, "mcpServers", "name"),
 		mcpObjectSource("cursor", ClientCursor, ScopeGlobal, []string{"~/.cursor/mcp.json"}, "mcpServers"),
 		mcpObjectSource("cursor", ClientCursor, ScopeProject, []string{".cursor/mcp.json"}, "mcpServers"),
@@ -67,8 +99,8 @@ func cliFileSources() []catalogFileSource {
 		mcpObjectSource("openai_codex", ClientCodex, ScopeProject, []string{".codex/config.toml"}, "mcp_servers"),
 		mcpObjectSource("sourcegraph_cody", "amp", ScopeGlobal, []string{"~/.config/amp/settings.json", "~/.config/amp/settings.jsonc"}, "amp.mcpServers"),
 		mcpObjectSource("sourcegraph_cody", "amp", ScopeProject, []string{".amp/settings.json", ".amp/settings.jsonc"}, "amp.mcpServers"),
-		mcpObjectSource("windsurf", ClientWindsurf, ScopeGlobal, []string{"~/.codeium/windsurf/mcp_config.json"}, "mcpServers"),
-		mcpObjectSource("windsurf", ClientWindsurf, ScopeProject, []string{".windsurf/mcp_config.json"}, "mcpServers"),
+		mcpObjectSource("windsurf", ClientWindsurf, ScopeGlobal, []string{"~/.codeium/windsurf/mcp_config.json", "~/.config/devin/mcp_config.json"}, "mcpServers"),
+		mcpObjectSource("windsurf", ClientWindsurf, ScopeProject, []string{".windsurf/mcp_config.json", ".devin/mcp_config.json", ".devin/mcp_config.local.json"}, "mcpServers"),
 		mcpObjectSource("vscode", ClientVSCode, ScopeProject, []string{".vscode/mcp.json"}, "servers"),
 	}
 }

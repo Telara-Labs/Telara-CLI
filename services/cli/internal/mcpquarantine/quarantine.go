@@ -6,8 +6,8 @@
 // mcp_server_blocklist (one JSON array of server names), which a remediation
 // writes with the mcp_server_block procedure. This package is the device side
 // of the same decision, so a blocked server also stops loading in local
-// clients. It is best effort: it runs when the CLI scans, edits only user-level
-// files, and never touches project or managed configuration.
+// clients. It is best effort: it runs when the CLI scans, edits supported
+// user-level and current-project files, and never touches managed configuration.
 //
 // Never delete. The removed entry is written to a quarantine record before the
 // client file is changed, and the record is what reinstates it. A record holds
@@ -48,6 +48,14 @@ type Record struct {
 	Path          string          `json:"path"`
 	ItemsKey      string          `json:"items_key"`
 	Entry         json.RawMessage `json:"entry"`
+	JSONCMember   string          `json:"jsonc_member,omitempty"`
+	YAMLMember    string          `json:"yaml_member,omitempty"`
+	YAMLIDField   string          `json:"yaml_id_field,omitempty"`
+	YAMLToken     string          `json:"yaml_token,omitempty"`
+	TOMLMember    string          `json:"toml_member,omitempty"`
+	TOMLToken     string          `json:"toml_token,omitempty"`
+	Project       bool            `json:"project,omitempty"`
+	ProjectKey    string          `json:"project_key,omitempty"`
 	QuarantinedAt time.Time       `json:"quarantined_at"`
 }
 
@@ -68,14 +76,19 @@ func ParseBlocklist(value string) (map[string]bool, error) {
 	if value == "" {
 		return out, nil
 	}
-	var names []string
+	var names []json.RawMessage
 	if err := json.Unmarshal([]byte(value), &names); err != nil {
 		return nil, fmt.Errorf("%s is not a JSON array of names: %w", BlocklistSettingKey, err)
 	}
-	for _, n := range names {
-		if n = strings.TrimSpace(n); n != "" {
-			out[n] = true
+	if names == nil {
+		return nil, fmt.Errorf("%s must be a JSON array of names, not null", BlocklistSettingKey)
+	}
+	for i, raw := range names {
+		var n *string
+		if err := json.Unmarshal(raw, &n); err != nil || n == nil || strings.TrimSpace(*n) == "" {
+			return nil, fmt.Errorf("%s entry %d must be a nonempty string", BlocklistSettingKey, i)
 		}
+		out[strings.ToLower(strings.TrimSpace(*n))] = true
 	}
 	return out, nil
 }
@@ -94,11 +107,33 @@ func blockedName(key string, blocked map[string]bool) (string, bool) {
 func Sync(homeDir string, blocked map[string]bool, now time.Time) ([]Action, error) {
 	var actions []Action
 	var errs []error
-	for _, f := range discovery.QuarantinableMCPFiles(homeDir) {
+	files := discovery.QuarantinableMCPFiles(homeDir)
+	files = append(files, discovery.CredentialYAMLFiles(homeDir)...)
+	files = append(files, discovery.CredentialTOMLFiles(homeDir)...)
+	cwd, cwdErr := os.Getwd()
+	if cwdErr != nil {
+		errs = append(errs, fmt.Errorf("MCP server quarantine cannot determine project directory: %w", cwdErr))
+	} else {
+		files = append(files, discovery.ProjectQuarantinableMCPFiles(cwd)...)
+	}
+	for _, f := range files {
 		a, err := quarantineFile(homeDir, f, blocked, now)
 		actions = append(actions, a...)
 		if err != nil {
 			errs = append(errs, err)
+		}
+	}
+	// These discovered formats cannot yet have server entries removed and
+	// restored. Presence is not proof of a blocked name: report an unexamined
+	// file rather than claiming it was quarantined.
+	if len(blocked) > 0 {
+		unhandled := discovery.UnhandledMCPFiles(homeDir, cwd)
+		for _, f := range unhandled {
+			if _, err := os.Stat(f.Path); err == nil {
+				errs = append(errs, fmt.Errorf("MCP server quarantine did not examine %s: configuration shape or scope is not supported", f.Path))
+			} else if !errors.Is(err, os.ErrNotExist) {
+				errs = append(errs, fmt.Errorf("inspect unhandled MCP configuration %s: %w", f.Path, err))
+			}
 		}
 	}
 	a, err := reinstate(homeDir, blocked)
@@ -110,6 +145,15 @@ func Sync(homeDir string, blocked map[string]bool, now time.Time) ([]Action, err
 }
 
 func quarantineFile(homeDir string, f discovery.MCPConfigFile, blocked map[string]bool, now time.Time) ([]Action, error) {
+	actions, err := quarantineFlatFile(homeDir, f, blocked, now)
+	if f.ClientID != discovery.ClientClaudeCode || f.Project || len(blocked) == 0 {
+		return actions, err
+	}
+	nested, nestedErr := quarantineClaudeProjects(homeDir, f, blocked, now)
+	return append(actions, nested...), errors.Join(err, nestedErr)
+}
+
+func quarantineFlatFile(homeDir string, f discovery.MCPConfigFile, blocked map[string]bool, now time.Time) ([]Action, error) {
 	if len(blocked) == 0 {
 		return nil, nil
 	}
@@ -119,6 +163,15 @@ func quarantineFile(homeDir string, f discovery.MCPConfigFile, blocked map[strin
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", f.Path, err)
+	}
+	if strings.EqualFold(filepath.Ext(f.Path), ".jsonc") {
+		return quarantineJSONC(homeDir, f, data, blocked, now)
+	}
+	if strings.EqualFold(filepath.Ext(f.Path), ".yaml") || strings.EqualFold(filepath.Ext(f.Path), ".yml") {
+		return quarantineYAML(homeDir, f, data, blocked, now)
+	}
+	if strings.EqualFold(filepath.Ext(f.Path), ".toml") {
+		return quarantineTOML(homeDir, f, data, blocked, now)
 	}
 	doc, err := parseObject(data)
 	if err != nil {
@@ -130,31 +183,27 @@ func quarantineFile(homeDir string, f discovery.MCPConfigFile, blocked map[strin
 	}
 	items, err := parseObject(itemsRaw)
 	if err != nil {
-		return nil, nil // not an object of servers: discovery reports it, nothing to remove
+		return nil, fmt.Errorf("%s %s cannot be quarantined: %w", f.Path, f.ItemsKey, err)
 	}
 	var actions []Action
-	changed := false
 	for _, key := range items.keys() {
 		name, hit := blockedName(key, blocked)
 		if !hit {
 			continue
 		}
 		entry, _ := items.get(key)
-		rec := Record{Server: name, Key: key, ClientID: f.ClientID, Path: f.Path, ItemsKey: f.ItemsKey, Entry: entry, QuarantinedAt: now.UTC()}
+		rec := Record{Server: name, Key: key, ClientID: f.ClientID, Path: f.Path, ItemsKey: f.ItemsKey, Entry: entry, Project: f.Project, QuarantinedAt: now.UTC()}
 		recPath, err := writeRecord(homeDir, rec)
 		if err != nil {
 			return actions, err
 		}
 		items.remove(key)
-		changed = true
+		doc.set(f.ItemsKey, items.encode())
+		if err := writeFileAtomic(f.Path, doc.encode()); err != nil {
+			return actions, fmt.Errorf("rewrite %s for %s (quarantine record %s is retained; entry may remain configured): %w", f.Path, name, recPath, err)
+		}
+		// Report quarantine only after the client file has been updated.
 		actions = append(actions, Action{Server: name, ClientID: f.ClientID, Path: f.Path, Kind: "quarantined", Record: recPath})
-	}
-	if !changed {
-		return actions, nil
-	}
-	doc.set(f.ItemsKey, items.encode())
-	if err := writeFileAtomic(f.Path, doc.encode()); err != nil {
-		return actions, fmt.Errorf("rewrite %s (the quarantine records are kept and reinstate it): %w", f.Path, err)
 	}
 	return actions, nil
 }
@@ -184,6 +233,18 @@ func reinstate(homeDir string, blocked map[string]bool) ([]Action, error) {
 			errs = append(errs, fmt.Errorf("quarantine record %s: %w", recPath, err))
 			continue
 		}
+		if rec.YAMLIDField != "" || rec.YAMLToken != "" || rec.YAMLMember != "" {
+			if err := validateYAMLRecord(rec); err != nil {
+				errs = append(errs, fmt.Errorf("quarantine record %s: %w", recPath, err))
+				continue
+			}
+		}
+		if rec.TOMLMember != "" || rec.TOMLToken != "" {
+			if err := validateTOMLRecord(rec); err != nil {
+				errs = append(errs, fmt.Errorf("quarantine record %s: %w", recPath, err))
+				continue
+			}
+		}
 		if blocked[rec.Server] {
 			continue
 		}
@@ -199,6 +260,18 @@ func reinstate(homeDir string, blocked map[string]bool) ([]Action, error) {
 }
 
 func reinstateOne(rec Record, recPath string) (*Action, error) {
+	if rec.TOMLMember != "" || rec.TOMLToken != "" {
+		return reinstateTOML(rec, recPath)
+	}
+	if rec.YAMLIDField != "" || rec.YAMLToken != "" || rec.YAMLMember != "" {
+		return reinstateYAML(rec, recPath)
+	}
+	if rec.ProjectKey != "" {
+		return reinstateClaudeProject(rec, recPath)
+	}
+	if rec.JSONCMember != "" {
+		return reinstateJSONC(rec, recPath)
+	}
 	act := &Action{Server: rec.Server, ClientID: rec.ClientID, Path: rec.Path, Record: recPath}
 	data, err := os.ReadFile(rec.Path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -236,16 +309,60 @@ func writeRecord(homeDir string, rec Record) (string, error) {
 	if err := os.MkdirAll(Root(homeDir), 0o700); err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256([]byte(rec.Path + "\x00" + rec.ItemsKey + "\x00" + rec.Key))
-	path := filepath.Join(Root(homeDir), rec.Server+"-"+hex.EncodeToString(sum[:6])+".json")
-	if _, err := os.Stat(path); err == nil {
+	identity := rec.Path + "\x00" + rec.ItemsKey + "\x00" + rec.Key
+	if rec.ProjectKey != "" {
+		identity += "\x00project\x00" + rec.ProjectKey
+	}
+	sum := sha256.Sum256([]byte(identity))
+	name := rec.Server + "-" + hex.EncodeToString(sum[:6]) + ".json"
+	// Preserve the historic filename for ordinary names, so existing records
+	// still prevent overwrites. Names that cannot safely be path components get
+	// a fixed-size digest filename; the original name remains in the record.
+	if rec.Server == "" || strings.ContainsAny(rec.Server, "/\\") || strings.ContainsRune(rec.Server, 0) {
+		name = "encoded-" + hex.EncodeToString(sum[:]) + ".json"
+	}
+	path := filepath.Join(Root(homeDir), name)
+	if raw, err := os.ReadFile(path); err == nil {
+		var saved Record
+		var savedEntry, currentEntry bytes.Buffer
+		if json.Unmarshal(raw, &saved) == nil && saved.Server == rec.Server && saved.Key == rec.Key &&
+			saved.ClientID == rec.ClientID && saved.Path == rec.Path && saved.ItemsKey == rec.ItemsKey && saved.JSONCMember == rec.JSONCMember && saved.YAMLMember == rec.YAMLMember && saved.YAMLIDField == rec.YAMLIDField && saved.YAMLToken == rec.YAMLToken && saved.TOMLMember == rec.TOMLMember && saved.TOMLToken == rec.TOMLToken && saved.Project == rec.Project && saved.ProjectKey == rec.ProjectKey &&
+			json.Compact(&savedEntry, saved.Entry) == nil && json.Compact(&currentEntry, rec.Entry) == nil &&
+			bytes.Equal(savedEntry.Bytes(), currentEntry.Bytes()) {
+			// A previous attempt may have saved the record but failed before
+			// updating the client file. Reuse only an identical snapshot.
+			return path, nil
+		}
 		return "", fmt.Errorf("a quarantine record for %s from %s already exists (%s); the entry was left in place", rec.Server, rec.Path, path)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("read existing quarantine record %s: %w", path, err)
 	}
 	body, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
 		return "", err
 	}
-	return path, writeFileAtomic(path, body)
+	if err := writeRecordExclusive(path, body); err != nil {
+		return "", fmt.Errorf("create quarantine record %s without overwriting an existing record: %w", path, err)
+	}
+	return path, nil
+}
+
+// A record is first written privately, then linked into place with exclusive
+// creation. Unlike rename, link cannot replace a record made by another scan.
+func writeRecordExclusive(path string, body []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".telara-record-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(body); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Link(tmp.Name(), path)
 }
 
 func writeFileAtomic(path string, body []byte) error {
@@ -283,6 +400,14 @@ type object struct {
 }
 
 func parseObject(data []byte) (*object, error) {
+	validation := json.NewDecoder(bytes.NewReader(data))
+	validation.UseNumber()
+	if err := jsoncValidateValue(validation, 0); err != nil {
+		return nil, fmt.Errorf("ambiguous JSON object: %w", err)
+	}
+	if _, err := validation.Token(); err != io.EOF {
+		return nil, fmt.Errorf("trailing data after the object")
+	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	tok, err := dec.Token()
 	if err != nil {
@@ -305,9 +430,10 @@ func parseObject(data []byte) (*object, error) {
 		if err := dec.Decode(&raw); err != nil {
 			return nil, err
 		}
-		if _, dup := o.values[key]; !dup {
-			o.order = append(o.order, key)
+		if _, dup := o.values[key]; dup {
+			return nil, fmt.Errorf("duplicate object key %q", key)
 		}
+		o.order = append(o.order, key)
 		o.values[key] = raw
 	}
 	if _, err := dec.Token(); err != nil {

@@ -2,6 +2,7 @@ package discovery
 
 import (
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -35,6 +36,56 @@ func TestGooseConfigIsDiscovered(t *testing.T) {
 	}
 	if s := byName["calendar"]; s.Transport != TransportHTTP || s.EndpointHost != "https://cal.example.test" {
 		t.Fatalf("calendar %+v", s)
+	}
+}
+
+func TestGooseAlternateConfigIsDiscoveredWithoutWithdrawingLegacy(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Goose uses APPDATA rather than XDG on Windows")
+	}
+	home, xdg := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	writeFixture(t, filepath.Join(home, ".config", "goose", "config.yaml"), "extensions:\n  default:\n    cmd: old\n")
+	writeFixture(t, filepath.Join(xdg, "goose", "config.yaml"), "extensions:\n  alternate:\n    cmd: new\n")
+	result := Scan(ClientGoose, ScopeGlobal)
+	if result.Status != ScanIdentityMigration || AuthorizesTombstone(result.Status) {
+		t.Fatalf("unsafe status: %+v", result)
+	}
+	names := map[string]bool{}
+	for _, server := range result.Servers {
+		names[server.ServerName] = true
+	}
+	if len(names) != 2 || !names["default"] || !names["alternate"] {
+		t.Fatalf("servers=%v", names)
+	}
+}
+
+func TestGooseDefaultEquivalentXDGDoesNotDuplicateIdentity(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Goose uses APPDATA rather than XDG on Windows")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	writeFixture(t, filepath.Join(home, ".config", "goose", "config.yaml"), "extensions:\n  alpha:\n    cmd: a\n")
+	result := Scan(ClientGoose, ScopeGlobal)
+	if result.Status != ScanOK || len(result.Servers) != 1 {
+		t.Fatalf("result=%+v", result)
+	}
+}
+
+func TestGooseWindowsAppDataConfigIsDiscovered(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Goose APPDATA path is Windows-specific")
+	}
+	home, appData := t.TempDir(), t.TempDir()
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("APPDATA", appData)
+	writeFixture(t, filepath.Join(appData, "Block", "goose", "config", "config.yaml"), "extensions:\n  alternate:\n    cmd: a\n")
+	result := Scan(ClientGoose, ScopeGlobal)
+	if result.Status != ScanIdentityMigration || AuthorizesTombstone(result.Status) || len(result.Servers) != 1 || result.Servers[0].ServerName != "alternate" {
+		t.Fatalf("result=%+v", result)
 	}
 }
 

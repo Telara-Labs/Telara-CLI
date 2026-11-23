@@ -1,6 +1,7 @@
 package discovery
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 )
@@ -11,11 +12,47 @@ import (
 type MCPConfigFile struct {
 	ClientID string
 	Path     string
+	Project  bool
 	// ItemsKey is the top-level key holding the servers object.
 	ItemsKey string
 	// IDField is "_key" when servers are keyed by name, else the entry field
 	// that names a server in a list (set for YAML files only).
 	IDField string
+}
+
+// ProjectQuarantinableMCPFiles returns object-keyed JSON and TOML candidates in the
+// specific project being scanned. The caller must resolve the working directory
+// and report failures; an empty or non-absolute directory is not a project.
+func ProjectQuarantinableMCPFiles(projectDir string) []MCPConfigFile {
+	if !filepath.IsAbs(projectDir) {
+		return nil
+	}
+	sources, _ := fileSources()
+	var out []MCPConfigFile
+	seen := map[string]bool{}
+	for _, src := range sources {
+		if src.Scope != ScopeProject {
+			continue
+		}
+		for _, res := range src.Resources {
+			if res.Kind != "mcp_server_deployment" || res.IDField != "_key" || res.ItemsPath == "" {
+				continue
+			}
+			for _, raw := range src.ConfigPaths {
+				if filepath.IsAbs(raw) || !(strings.HasSuffix(raw, ".json") || strings.HasSuffix(raw, ".jsonc") || strings.HasSuffix(raw, ".toml")) {
+					continue
+				}
+				path := filepath.Join(projectDir, raw)
+				k := src.ClientID + "\x00" + res.ItemsPath + "\x00" + path
+				if seen[k] {
+					continue
+				}
+				seen[k] = true
+				out = append(out, MCPConfigFile{ClientID: src.ClientID, Path: path, ItemsKey: res.ItemsPath, Project: true})
+			}
+		}
+	}
+	return out
 }
 
 // QuarantinableMCPFiles derives the files from the discovery registry, so
@@ -26,21 +63,88 @@ type MCPConfigFile struct {
 func QuarantinableMCPFiles(homeDir string) []MCPConfigFile {
 	sources, _ := fileSources()
 	var out []MCPConfigFile
+	seen := map[string]bool{}
 	for _, src := range sources {
 		if src.Scope != ScopeGlobal {
 			continue
 		}
 		for _, res := range src.Resources {
-			if res.Kind != "mcp_server_deployment" || res.IDField != "_key" || res.ItemsPath == "" || strings.Contains(res.ItemsPath, ".") {
+			// ItemsPath is a literal top-level key, including dotted names
+			// such as Amp's "amp.mcpServers"; it is not a path expression.
+			if res.Kind != "mcp_server_deployment" || res.IDField != "_key" || res.ItemsPath == "" {
 				continue
 			}
 			for _, p := range src.ConfigPaths {
-				if !strings.HasPrefix(p, "~/") || !strings.HasSuffix(p, ".json") {
+				customCline := src.ClientID == "cline" && p == os.Getenv("CLINE_MCP_SETTINGS_PATH") && p != ""
+				if !customCline && (!strings.HasPrefix(p, "~/") || !(strings.HasSuffix(p, ".json") || strings.HasSuffix(p, ".jsonc"))) {
 					continue
 				}
-				out = append(out, MCPConfigFile{ClientID: src.ClientID, Path: filepath.Join(homeDir, filepath.FromSlash(p[2:])), ItemsKey: res.ItemsPath})
+				path := resolveConfigPath(p)
+				if strings.HasPrefix(p, "~/") {
+					path = filepath.Join(homeDir, filepath.FromSlash(p[2:]))
+				}
+				identity := src.ClientID + "\x00" + res.ItemsPath + "\x00" + path
+				if seen[identity] {
+					continue
+				}
+				seen[identity] = true
+				out = append(out, MCPConfigFile{ClientID: src.ClientID, Path: path, ItemsKey: res.ItemsPath})
 			}
 		}
+	}
+	return out
+}
+
+// UnhandledMCPFiles names discovery candidates that server quarantine cannot
+// edit. Existence is checked by the caller so access errors remain visible.
+// Project paths use the same working directory as discovery.
+func UnhandledMCPFiles(homeDir, projectDir string) []MCPConfigFile {
+	sources, _ := fileSources()
+	supported := map[string]bool{}
+	key := func(f MCPConfigFile) string { return f.ClientID + "\x00" + f.Path + "\x00" + f.ItemsKey }
+	for _, f := range QuarantinableMCPFiles(homeDir) {
+		supported[key(f)] = true
+	}
+	for _, f := range ProjectQuarantinableMCPFiles(projectDir) {
+		supported[key(f)] = true
+	}
+	for _, f := range CredentialYAMLFiles(homeDir) {
+		supported[key(f)] = true
+	}
+	for _, f := range CredentialTOMLFiles(homeDir) {
+		supported[key(f)] = true
+	}
+	var out []MCPConfigFile
+	seen := map[string]bool{}
+	add := func(f MCPConfigFile) {
+		k := key(f)
+		if !supported[k] && !seen[k] {
+			seen[k] = true
+			out = append(out, f)
+		}
+	}
+	for _, src := range sources {
+		for _, res := range src.Resources {
+			if res.Kind != "mcp_server_deployment" {
+				continue
+			}
+			for _, raw := range src.ConfigPaths {
+				path := raw
+				switch {
+				case strings.HasPrefix(raw, "~/"):
+					path = filepath.Join(homeDir, filepath.FromSlash(raw[2:]))
+				case filepath.IsAbs(raw), len(raw) >= 3 && raw[1] == ':' && (raw[2] == '\\' || raw[2] == '/'):
+				case src.Scope == ScopeProject:
+					path = filepath.Join(projectDir, raw)
+				default:
+					path = resolveConfigPath(raw)
+				}
+				add(MCPConfigFile{ClientID: src.ClientID, Path: path, ItemsKey: res.ItemsPath, IDField: res.IDField})
+			}
+		}
+	}
+	for _, f := range CredentialYAMLFiles(homeDir) {
+		add(f)
 	}
 	return out
 }

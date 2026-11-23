@@ -1,10 +1,14 @@
 package discovery
 
 import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // catalog_engine_test.go exercises the catalog-driven §7 engine loop
@@ -132,7 +136,11 @@ func TestParityWithHardcodedScanner(t *testing.T) {
 			writeFixture(t, path, c.fixture)
 
 			result := Scan(c.client, c.scope)
-			requireStatus(t, result, ScanOK)
+			wantStatus := ScanOK
+			if c.client == ClientWindsurf {
+				wantStatus = ScanIdentityMigration
+			}
+			requireStatus(t, result, wantStatus)
 			if len(result.Servers) != 1 {
 				t.Fatalf("expected 1 server, got %d: %+v", len(result.Servers), result.Servers)
 			}
@@ -284,7 +292,11 @@ func TestTENG2225NewFileModeVendorsExtractRealistically(t *testing.T) {
 			writeFixture(t, path, c.fixture)
 
 			result := Scan(c.client, c.scope)
-			requireStatus(t, result, ScanOK)
+			wantStatus := ScanOK
+			if c.client == "cline" || c.client == "amp" {
+				wantStatus = ScanIdentityMigration
+			}
+			requireStatus(t, result, wantStatus)
 			if len(result.Servers) != 1 {
 				t.Fatalf("expected 1 server, got %d: %+v", len(result.Servers), result.Servers)
 			}
@@ -650,8 +662,9 @@ func TestUnresolvableIdentityDroppedAndCounted(t *testing.T) {
 	}`)
 
 	result := scanCatalogSource(source)
-	requireStatus(t, result, ScanOK)
-
+	if result.Status != ScanParseFailed || result.ErrorClass != "unreadable_resource_records" || AuthorizesTombstone(result.Status) {
+		t.Fatalf("a dropped record must fail the scope: %+v", result)
+	}
 	if result.DroppedRecords != 1 {
 		t.Fatalf("expected 1 dropped record (entry %q has no server_id and no alt_id), got %d", "c", result.DroppedRecords)
 	}
@@ -680,6 +693,108 @@ func TestUnresolvableIdentityDroppedAndCounted(t *testing.T) {
 	}
 }
 
+func TestMalformedServerCollectionsFailScope(t *testing.T) {
+	for _, body := range []string{
+		`null`,
+		`{"mcpServers":null}`,
+		`{"mcpServers":"not a collection"}`,
+		`{"mcpServers":{"github":"not a server object"}}`,
+		`{"mcpServers":{},"mcpServers":{"github":{"command":"one"}}}`,
+		`{"mcpServers":{"github":{"command":"one","command":"two"}}}`,
+		`{"mcpServers":{"github":{"args":[{"key":1,"key":2}]}}}`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			writeFixture(t, path, body)
+			src := mcpObjectSource("fixture", "fixture", ScopeGlobal, []string{path}, "mcpServers")
+			result := scanCatalogSource(src)
+			if result.Status != ScanParseFailed || AuthorizesTombstone(result.Status) {
+				t.Fatalf("malformed collection must fail scope: %+v", result)
+			}
+		})
+	}
+}
+
+func TestMultipleConfigPathsAreReadAndFailuresCannotRetireAssets(t *testing.T) {
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "a.json"), filepath.Join(dir, "b.json")
+	src := mcpObjectSource("fixture", "fixture", ScopeGlobal, []string{a, b}, "mcpServers")
+	writeFixture(t, a, `{"mcpServers":{"shared":{"command":"one"}}}`)
+	writeFixture(t, b, `{"mcpServers":{"shared":{"command":"two"},"other":{"command":"three"}}}`)
+	result := scanCatalogSource(src)
+	requireStatus(t, result, ScanIdentityMigration)
+	if len(result.Servers) != 3 {
+		t.Fatalf("expected every server from both files, got %+v", result.Servers)
+	}
+	report := BuildReport(CollectorIdentity{}, "scan", time.Time{}, time.Time{}, []ConfigScanResult{result})
+	if len(report.Scopes) != 1 || report.Scopes[0].CollectionStatus != WireCollectionPartial || report.Scopes[0].ErrorClass != "identity_migration_pending" || AuthorizesTombstone(result.Status) {
+		t.Fatalf("migration must retain observations without authorizing withdrawals: %+v", report.Scopes)
+	}
+	ids := map[string]bool{}
+	for _, assertion := range report.ResourceAssertions {
+		if ids[assertion.SourceAssertionID] {
+			t.Fatalf("duplicate assertion identity %q", assertion.SourceAssertionID)
+		}
+		ids[assertion.SourceAssertionID] = true
+	}
+	if len(ids) != 3 || ids["fixture:global|shared"] {
+		t.Fatalf("expected distinct file-specific identities and no ambiguous legacy ID: %v", ids)
+	}
+	sum := sha256.Sum256([]byte(b))
+	secondaryID := fmt.Sprintf("fixture:global|shared|%x", sum[:])
+	if err := os.Remove(a); err != nil {
+		t.Fatal(err)
+	}
+	result = scanCatalogSource(src)
+	report = BuildReport(CollectorIdentity{}, "scan", time.Time{}, time.Time{}, []ConfigScanResult{result})
+	stable := false
+	for _, assertion := range report.ResourceAssertions {
+		stable = stable || assertion.SourceAssertionID == secondaryID
+	}
+	if secondaryID == "" || !stable {
+		t.Fatalf("secondary identity changed when primary disappeared: %q %+v", secondaryID, report.ResourceAssertions)
+	}
+	if err := os.Remove(b); err != nil {
+		t.Fatal(err)
+	}
+	result = scanCatalogSource(src)
+	report = BuildReport(CollectorIdentity{}, "scan", time.Time{}, time.Time{}, []ConfigScanResult{result})
+	if result.Status != ScanIdentityMigration || len(report.ResourceAssertions) != 0 || report.Scopes[0].CollectionStatus != WireCollectionPartial {
+		t.Fatalf("absent candidates must withhold withdrawals during migration: %+v", report)
+	}
+	writeFixture(t, a, `{"mcpServers":{"shared":{"command":"one"}}}`)
+	writeFixture(t, b, `{"mcpServers":`)
+	result = scanCatalogSource(src)
+	if result.Status != ScanParseFailed || AuthorizesTombstone(result.Status) {
+		t.Fatalf("partial read must not authorize tombstones: %+v", result)
+	}
+	report = BuildReport(CollectorIdentity{}, "scan", time.Time{}, time.Time{}, []ConfigScanResult{result})
+	if len(report.ResourceAssertions) != 0 {
+		t.Fatalf("partial scope leaked assertions: %+v", report.ResourceAssertions)
+	}
+}
+
+func TestConfigAssertionNamesWithSeparatorsStayDistinctAcrossFiles(t *testing.T) {
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "a.json"), filepath.Join(dir, "b.json")
+	sum := sha256.Sum256([]byte(b))
+	name := fmt.Sprintf("server|%x", sum[:])
+	body, err := json.Marshal(map[string]any{"mcpServers": map[string]any{name: map[string]any{"command": "one"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, a, string(body))
+	writeFixture(t, b, `{"mcpServers":{"server":{"command":"two"}}}`)
+	src := mcpObjectSource("fixture", "fixture", ScopeGlobal, []string{a, b}, "mcpServers")
+	result := scanCatalogSource(src)
+	if result.Status != ScanIdentityMigration || AuthorizesTombstone(result.Status) {
+		t.Fatalf("migration must withhold withdrawals: %+v", result)
+	}
+	if got := BuildReport(CollectorIdentity{}, "scan", time.Time{}, time.Time{}, []ConfigScanResult{result}); len(got.ResourceAssertions) != 2 || got.ResourceAssertions[0].SourceAssertionID == got.ResourceAssertions[1].SourceAssertionID {
+		t.Fatalf("file-specific assertions are not distinct: %+v", got.ResourceAssertions)
+	}
+}
+
 // TestEveryCLIRegistrySourceExecutes proves every source shipped in the local
 // registry produces a well-formed scan result, even on an empty laptop.
 func TestEveryCLIRegistrySourceExecutes(t *testing.T) {
@@ -704,9 +819,13 @@ func TestEveryCLIRegistrySourceExecutes(t *testing.T) {
 		if result.ClientFamily != src.ClientID || result.Scope != src.Scope {
 			t.Fatalf("source %s/%s: scan result identity mismatch: %+v", src.ClientID, src.Scope, result)
 		}
-		if result.Status != ScanFileAbsent {
-			t.Fatalf("source %s/%s: expected ScanFileAbsent against an empty home/cwd, got %q (status: %s)",
-				src.ClientID, src.Scope, result.Status, result.ErrorClass)
+		want := ScanFileAbsent
+		if len(src.ConfigPaths) > 1 {
+			want = ScanIdentityMigration
+		}
+		if result.Status != want {
+			t.Fatalf("source %s/%s: expected %s against an empty home/cwd, got %q (status: %s)",
+				src.ClientID, src.Scope, want, result.Status, result.ErrorClass)
 		}
 	}
 }
