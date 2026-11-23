@@ -1,7 +1,10 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/url"
 	"time"
 )
@@ -15,6 +18,60 @@ type Blocklist struct {
 	// CredentialStrips is the oauth_credential_striplist setting, verbatim
 	// (client ids and token fingerprints, never a token).
 	CredentialStrips string `json:"credential_strips"`
+}
+
+// A governance snapshot cannot be acted on until the entire response is read.
+func (*Blocklist) requireCompleteJSONResponse() {}
+
+// UnmarshalJSON refuses an incomplete governance snapshot. Missing fields must
+// not be mistaken for an instruction to restore quarantined entries.
+func (b *Blocklist) UnmarshalJSON(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return fmt.Errorf("invalid MCP governance response: expected object")
+	}
+	fields := make(map[string]json.RawMessage)
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return fmt.Errorf("invalid MCP governance response: %w", err)
+		}
+		key, ok := tok.(string)
+		if !ok {
+			return fmt.Errorf("invalid MCP governance response: expected field name")
+		}
+		if _, exists := fields[key]; exists {
+			return fmt.Errorf("invalid MCP governance response: duplicate field %q", key)
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return fmt.Errorf("invalid MCP governance field %q: %w", key, err)
+		}
+		fields[key] = value
+	}
+	if _, err := dec.Token(); err != nil {
+		return fmt.Errorf("invalid MCP governance response: %w", err)
+	}
+	var result Blocklist
+	for _, field := range []struct {
+		name string
+		dst  interface{}
+	}{
+		{"blocklist", &result.Value}, {"set", &result.Set},
+		{"managed_devices_only", &result.ManagedOnly}, {"device_escrow_enabled", &result.Escrow},
+		{"credential_strips", &result.CredentialStrips},
+	} {
+		value, ok := fields[field.name]
+		if !ok || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+			return fmt.Errorf("invalid MCP governance response: missing or null field %q", field.name)
+		}
+		if err := json.Unmarshal(value, field.dst); err != nil {
+			return fmt.Errorf("invalid MCP governance field %q: %w", field.name, err)
+		}
+	}
+	*b = result
+	return nil
 }
 
 // MCPServerBlocklist reads GET /v1/cli/mcp-servers/blocked, which accepts the

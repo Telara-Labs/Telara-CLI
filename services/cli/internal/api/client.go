@@ -176,8 +176,18 @@ func (c *Client) send(ctx context.Context, method, path string, body, out interf
 	}
 
 	if out != nil {
-		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		decoder := json.NewDecoder(resp.Body)
+		if err := decoder.Decode(out); err != nil {
 			return fmt.Errorf("decode response: %w", err)
+		}
+		if _, strict := out.(interface{ requireCompleteJSONResponse() }); strict {
+			var extra json.RawMessage
+			if err := decoder.Decode(&extra); err != io.EOF {
+				if err == nil {
+					return fmt.Errorf("decode response: unexpected trailing JSON value")
+				}
+				return fmt.Errorf("decode response: invalid trailing data: %w", err)
+			}
 		}
 	}
 	return nil

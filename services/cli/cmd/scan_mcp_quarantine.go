@@ -136,8 +136,7 @@ func enforceCredentialStrips(home string, strips []mcpquarantine.CredentialStrip
 }
 
 // escrowMCPEntries keeps a credential-free copy of each entry this run took
-// offline (when the tenant's device escrow is on), closes the copy of each
-// entry put back from the local quarantine, and puts back from escrow an
+// offline (when the tenant's device escrow is on), and puts back from escrow an
 // unblocked entry whose local record is gone (TENG-3921). An entry restored from
 // escrow has no credentials: new ones must be issued.
 func escrowMCPEntries(ctx context.Context, client *api.Client, home string, blocked map[string]bool, escrowOn bool, rep *mcpEnforcementReport, asJSON bool, warn func(string, ...interface{})) {
@@ -152,6 +151,9 @@ func escrowMCPEntries(ctx context.Context, client *api.Client, home string, bloc
 				warn("escrow of %s skipped: %v", a.Server, err)
 				continue
 			}
+			if rec.Project || rec.YAMLIDField != "" || rec.YAMLToken != "" || rec.YAMLMember != "" || rec.TOMLToken != "" || rec.TOMLMember != "" {
+				continue
+			}
 			entry, keys, err := mcpquarantine.StripEntry(rec.Entry)
 			if err != nil {
 				warn("escrow of %s skipped: %v", a.Server, err)
@@ -162,29 +164,49 @@ func escrowMCPEntries(ctx context.Context, client *api.Client, home string, bloc
 				warn("escrow of %s failed (the local copy is kept): %v", a.Server, err)
 			}
 		}
+		localRecords, err := mcpquarantine.LocalOnlyRecords(home)
+		if err != nil {
+			warn("could not verify local-only quarantine escrow: %v", err)
+		} else {
+			for _, rec := range localRecords {
+				if rec.Project {
+					warn("escrow of %s skipped: project file identity is not supported by remote escrow; the local copy is kept", rec.Server)
+				} else if rec.TOMLToken != "" || rec.TOMLMember != "" {
+					warn("escrow of %s skipped: TOML file identity and format are not supported by remote escrow; the local copy is kept", rec.Server)
+				} else {
+					warn("escrow of %s skipped: YAML file identity and format are not supported by remote escrow; the local copy is kept", rec.Server)
+				}
+			}
+		}
 	}
 	open, err := client.ListEscrow(ctx, device)
 	if err != nil {
 		warn("could not read this device's escrow: %v", err)
 		return
 	}
-	reinstated := map[string]bool{}
+	type localServer struct{ clientID, server string }
+	reinstated := map[localServer]bool{}
 	for _, a := range rep.Actions {
 		if a.Kind == "reinstated" {
-			reinstated[a.ClientID+"|"+a.Server] = true
+			reinstated[localServer{a.ClientID, a.Server}] = true
 		}
 	}
 	for _, e := range open {
 		if blocked[e.Server] {
 			continue
 		}
-		if reinstated[e.ClientID+"|"+e.Server] {
-			if err := client.MarkEscrowRestored(ctx, e.EscrowID); err != nil {
-				warn("could not close the escrow copy of %s: %v", e.Server, err)
-			}
+		if reinstated[localServer{e.ClientID, e.Server}] {
+			// The stored escrow identity has no source path; a same-name local
+			// reinstatement does not establish that this copy was restored.
+			warn("escrow copy of %s retained: local restore cannot be matched to its original file", e.Server)
 			continue
 		}
-		if mcpquarantine.HasRecord(home, e.ClientID, e.EntryKey) {
+		hasRecord, lookupErr := mcpquarantine.HasRecord(home, e.ClientID, e.EntryKey)
+		if lookupErr != nil {
+			warn("cannot check local quarantine for %s; escrow restore skipped: %v", e.Server, lookupErr)
+			continue
+		}
+		if hasRecord {
 			continue // the local quarantine puts it back
 		}
 		act, err := mcpquarantine.RestoreFromEscrow(home, e.ClientID, e.ItemsKey, e.EntryKey, json.RawMessage(e.EntryJSON))
