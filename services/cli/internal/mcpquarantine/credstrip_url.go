@@ -26,6 +26,7 @@ type queryParam struct {
 	n          int    // occurrence of this name in the query, from 0
 	start, end int
 	value      string // decoded; the raw bytes when they do not decode
+	userinfo   bool   // from URL userinfo, not from the query
 }
 
 // queryParams lists every name=value pair of v's query, in order. A pair with
@@ -72,6 +73,49 @@ func queryParams(v string) []queryParam {
 	return out
 }
 
+// userinfoParams lists the user and password of an absolute URL's userinfo
+// (https://user:token@host/...), with each value's byte range in v. The escrow
+// already removes userinfo when it quarantines a URL, but the strip used to
+// ignore it, so a listed token left in userinfo read as absent (TENG-3993).
+func userinfoParams(v string) []queryParam {
+	if !absoluteURL.MatchString(v) {
+		return nil
+	}
+	schemeEnd := strings.Index(v, "://") + 3
+	authorityEnd := len(v)
+	for _, sep := range []byte{'/', '?', '#'} {
+		if at := strings.IndexByte(v[schemeEnd:], sep); at >= 0 && schemeEnd+at < authorityEnd {
+			authorityEnd = schemeEnd + at
+		}
+	}
+	authority := v[schemeEnd:authorityEnd]
+	at := strings.LastIndexByte(authority, '@')
+	if at < 0 {
+		return nil
+	}
+	userinfo := authority[:at]
+	colon := strings.IndexByte(userinfo, ':')
+	if colon < 0 {
+		// A bare username can carry a client id; it is a candidate too.
+		name := userinfo
+		if decoded, err := url.QueryUnescape(name); err == nil {
+			name = decoded
+		}
+		return []queryParam{{name: "user", value: name, start: schemeEnd, end: schemeEnd + at, userinfo: true}}
+	}
+	user, password := userinfo[:colon], userinfo[colon+1:]
+	if decoded, err := url.QueryUnescape(user); err == nil {
+		user = decoded
+	}
+	if decoded, err := url.QueryUnescape(password); err == nil {
+		password = decoded
+	}
+	return []queryParam{
+		{name: "user", value: user, start: schemeEnd, end: schemeEnd + colon, userinfo: true},
+		{name: "password", value: password, start: schemeEnd + colon + 1, end: schemeEnd + at, userinfo: true},
+	}
+}
+
 // secretParamName is the secret-name rule for a query parameter: the same rule
 // env and header names use, plus "key" (as in ?key=AIza...), which is a secret
 // only as a query parameter name.
@@ -90,7 +134,7 @@ func argSecretNamed(s, prev string) bool {
 }
 
 func (l location) withParam(p queryParam) location {
-	l.Param, l.ParamN = p.name, p.n
+	l.Param, l.ParamN, l.Userinfo = p.name, p.n, p.userinfo
 	return l
 }
 
@@ -99,8 +143,12 @@ func (l location) withParam(p queryParam) location {
 func appendWithParams(out []candidate, c candidate) []candidate {
 	out = append(out, c)
 	ref := len(out)
-	for _, p := range queryParams(c.value) {
-		out = append(out, candidate{loc: c.loc.withParam(p), value: p.value, secretNamed: secretParamName(p.name),
+	for _, p := range append(queryParams(c.value), userinfoParams(c.value)...) {
+		secretNamed := secretParamName(p.name)
+		if p.userinfo && p.name == "user" {
+			secretNamed = false // a client id in the username must still be recognised
+		}
+		out = append(out, candidate{loc: c.loc.withParam(p), value: p.value, secretNamed: secretNamed,
 			parentRef: ref, sub: [2]int{p.start, p.end}, unhandled: c.unhandled})
 	}
 	return out
@@ -113,8 +161,12 @@ func appendWithParams(out []candidate, c candidate) []candidate {
 func (e *spanEntries) addWithParams(server string, c spanCandidate, inner int, why string) {
 	e.add(server, c)
 	ref := len(e.entries[server])
-	for _, p := range queryParams(c.value) {
-		pc := spanCandidate{candidate: candidate{loc: c.loc.withParam(p), value: p.value, secretNamed: secretParamName(p.name),
+	for _, p := range append(queryParams(c.value), userinfoParams(c.value)...) {
+		secretNamed := secretParamName(p.name)
+		if p.userinfo && p.name == "user" {
+			secretNamed = false
+		}
+		pc := spanCandidate{candidate: candidate{loc: c.loc.withParam(p), value: p.value, secretNamed: secretNamed,
 			parentRef: ref, sub: [2]int{p.start, p.end}, unhandled: c.unhandled}, raw: true}
 		if pc.unhandled == "" {
 			if inner < 0 {

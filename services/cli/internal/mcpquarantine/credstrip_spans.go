@@ -330,7 +330,7 @@ func stripSpanFile(homeDir string, t spanTarget, strips []CredentialStrip, now t
 		for _, i := range idx {
 			c := spans[i]
 			rec := CredentialRecord{Client: t.Client, Path: t.Path, ItemsKey: t.ItemsKey, Server: server, Field: c.loc.Field, Name: c.loc.Name,
-				Index: c.loc.Index, Param: c.loc.Param, ParamN: c.loc.ParamN, Matched: matches[i], Original: c.value, QuarantinedAt: now.UTC(),
+				Index: c.loc.Index, Param: c.loc.Param, ParamN: c.loc.ParamN, Userinfo: c.loc.Userinfo, Matched: matches[i], Original: c.value, QuarantinedAt: now.UTC(),
 				Format: t.Format, OriginalRaw: string(data[c.start:c.end]), IDField: t.IDField}
 			rec.ID = credentialRecordID(rec)
 			rec.Placeholder = placeholderFor(c.candidate, rec.ID)

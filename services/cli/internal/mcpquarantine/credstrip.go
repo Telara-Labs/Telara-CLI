@@ -133,8 +133,10 @@ type CredentialRecord struct {
 	// Param names the URL query parameter taken out of the value at Field,
 	// Name, Index; ParamN is its occurrence when the name repeats. Original is
 	// then the decoded parameter value and OriginalRaw its exact encoded bytes.
-	Param         string          `json:"param,omitempty"`
-	ParamN        int             `json:"param_n,omitempty"`
+	Param  string `json:"param,omitempty"`
+	ParamN int    `json:"param_n,omitempty"`
+	// Userinfo marks Param as a URL userinfo slot rather than a query parameter.
+	Userinfo      bool            `json:"userinfo,omitempty"`
 	Matched       CredentialStrip `json:"matched"`
 	Original      string          `json:"original"`
 	Placeholder   string          `json:"placeholder"`
@@ -152,15 +154,16 @@ type CredentialRecord struct {
 
 // Location names where the value sits, without the value.
 func (r CredentialRecord) Location() string {
-	return location{Field: r.Field, Name: r.Name, Index: r.Index, Param: r.Param, ParamN: r.ParamN}.String()
+	return location{Field: r.Field, Name: r.Name, Index: r.Index, Param: r.Param, ParamN: r.ParamN, Userinfo: r.Userinfo}.String()
 }
 
 type location struct {
-	Field  string
-	Name   string
-	Index  int
-	Param  string // a URL query parameter of the value at Field/Name/Index
-	ParamN int
+	Field    string
+	Name     string
+	Index    int
+	Param    string // a URL query parameter of the value at Field/Name/Index
+	ParamN   int
+	Userinfo bool // Param is a URL userinfo slot, not a query parameter
 }
 
 func (l location) String() string {
@@ -175,6 +178,12 @@ func (l location) String() string {
 	}
 	if l.Param == "" {
 		return base
+	}
+	if l.Userinfo {
+		if l.ParamN > 0 {
+			return fmt.Sprintf("%s#userinfo/%s[%d]", base, l.Param, l.ParamN)
+		}
+		return base + "#userinfo/" + l.Param
 	}
 	if l.ParamN > 0 {
 		return fmt.Sprintf("%s?%s[%d]", base, l.Param, l.ParamN)
@@ -244,7 +253,7 @@ func entryCandidates(entry *object) []candidate {
 		}
 		raw, _ := entry.get(k)
 		var s string
-		if json.Unmarshal(raw, &s) != nil || len(queryParams(s)) == 0 {
+		if json.Unmarshal(raw, &s) != nil || len(queryParams(s))+len(userinfoParams(s)) == 0 {
 			continue
 		}
 		out = appendWithParams(out, candidate{loc: location{Field: k, Index: -1}, value: s})
@@ -512,7 +521,7 @@ func stripFile(homeDir string, f discovery.MCPConfigFile, strips []CredentialStr
 		for _, i := range idx {
 			c := cands[i]
 			rec := CredentialRecord{Client: f.ClientID, Path: f.Path, ItemsKey: f.ItemsKey, Server: key, Field: c.loc.Field, Name: c.loc.Name,
-				Index: c.loc.Index, Param: c.loc.Param, ParamN: c.loc.ParamN, Matched: matches[i], Original: c.value, QuarantinedAt: now.UTC()}
+				Index: c.loc.Index, Param: c.loc.Param, ParamN: c.loc.ParamN, Userinfo: c.loc.Userinfo, Matched: matches[i], Original: c.value, QuarantinedAt: now.UTC()}
 			if c.parentRef > 0 {
 				rec.OriginalRaw = cands[c.parentRef-1].value[c.sub[0]:c.sub[1]]
 			}
