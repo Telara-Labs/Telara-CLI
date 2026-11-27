@@ -71,3 +71,14 @@ func TestUserinfoParamIsEditableByteForByte(t *testing.T) {
 		t.Fatalf("byte range %q, want the token bytes", got)
 	}
 }
+
+// A '+' in userinfo is a literal plus, not a space; decoding it as a query
+// value would change the bytes fingerprinted and miss a listed secret.
+func TestUserinfoPasswordKeepsLiteralPlus(t *testing.T) {
+	v := "https://u:a+b@host.example/mcp"
+	for _, p := range userinfoParams(v) {
+		if p.name == "password" && p.value != "a+b" {
+			t.Fatalf("password decoded to %q, want a+b", p.value)
+		}
+	}
+}

@@ -98,16 +98,16 @@ func userinfoParams(v string) []queryParam {
 	if colon < 0 {
 		// A bare username can carry a client id; it is a candidate too.
 		name := userinfo
-		if decoded, err := url.QueryUnescape(name); err == nil {
+		if decoded, err := url.PathUnescape(name); err == nil {
 			name = decoded
 		}
 		return []queryParam{{name: "user", value: name, start: schemeEnd, end: schemeEnd + at, userinfo: true}}
 	}
 	user, password := userinfo[:colon], userinfo[colon+1:]
-	if decoded, err := url.QueryUnescape(user); err == nil {
+	if decoded, err := url.PathUnescape(user); err == nil {
 		user = decoded
 	}
-	if decoded, err := url.QueryUnescape(password); err == nil {
+	if decoded, err := url.PathUnescape(password); err == nil {
 		password = decoded
 	}
 	return []queryParam{
