@@ -280,17 +280,72 @@ func (r *Runner) probeSignIn() error {
 	return nil
 }
 
-// Loop serves runs until ctx ends.
+// Waiter is the long-poll the person's Telara session offers (TENG-4094 E8). A Control that
+// also implements it is woken when a run appears instead of listing on a timer.
+type Waiter interface {
+	WaitHandoffRuns(ctx context.Context, catalogKeys []string, version string) (*api.HandoffRunsWait, error)
+}
+
+// fallbackRelist is how often the runner re-lists even when no wake came.
+// poll-exception: (c) a client behind NAT cannot be pushed to, so a missed wake is
+// covered by this slow re-list, backed by the handoffruns wake on the server.
+const fallbackRelist = 5 * time.Minute
+
+// Loop serves runs until ctx ends. With a Waiter it holds one long call and lists when
+// the runs change, with a fallback re-list every fallbackRelist. Without one, or when the
+// wait fails, it lists every `every`.
 func (r *Runner) Loop(ctx context.Context, every time.Duration) error {
+	waiter, canWait := r.Control.(Waiter)
+	version := ""
 	for {
 		if err := r.Once(ctx); err != nil {
 			r.logf("handoff runner: %v", err)
 		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(every):
+		if !canWait {
+			if !sleepCtx(ctx, every) {
+				return nil
+			}
+			continue
 		}
+		fallbackAt := time.Now().Add(fallbackRelist)
+		for {
+			if ctx.Err() != nil {
+				return nil
+			}
+			w, err := waiter.WaitHandoffRuns(ctx, []string{CodexCatalogKey}, version)
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				r.logf("handoff runner: wait failed, listing again in %s: %v", every, err)
+				// A failed wait (for example a Telara that does not offer it yet) falls back to
+				// listing on the old interval.
+				if !sleepCtx(ctx, every) {
+					return nil
+				}
+				break
+			}
+			if w.Changed {
+				version = w.Version
+				// Any change, the first answer included, lists again.
+				break
+			}
+			if !time.Now().Before(fallbackAt) {
+				break
+			}
+		}
+	}
+}
+
+// sleepCtx waits d or until ctx ends. It reports false when ctx ended.
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
 	}
 }
 

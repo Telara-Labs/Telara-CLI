@@ -100,3 +100,31 @@ func (c *Client) ReportHandoffRun(ctx context.Context, executionID, incarnationI
 	}
 	return resp.Stop, resp.Recorded, nil
 }
+
+// HandoffRunsWait is the answer to WaitHandoffRuns. When Changed is false the hold ended
+// with nothing new and Runs is empty.
+type HandoffRunsWait struct {
+	Runs    []HandoffRun `json:"runs"`
+	Version string       `json:"version"`
+	Changed bool         `json:"changed"`
+}
+
+// WaitHandoffRuns holds the runner's outbound call until the runs waiting for this person
+// differ from version, or the server's 50 second hold ends. It uses a client whose timeout
+// outlasts the hold (TENG-4094 E8).
+func (c *Client) WaitHandoffRuns(ctx context.Context, catalogKeys []string, version string) (*HandoffRunsWait, error) {
+	long := *c
+	hc := *c.HTTPClient
+	hc.Timeout = 90 * time.Second
+	long.HTTPClient = &hc
+	q := url.Values{}
+	for _, key := range catalogKeys {
+		q.Add("catalog_key", key)
+	}
+	q.Set("version", version)
+	var resp HandoffRunsWait
+	if err := long.do(ctx, "GET", "/v1/cli/handoff-runs/wait?"+q.Encode(), nil, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
