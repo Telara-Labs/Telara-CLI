@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -57,7 +58,10 @@ type Runner struct {
 	Dir string
 	// MCPURL is the Telara MCP endpoint the grant session attaches to.
 	MCPURL string
-	// Heartbeat is how often a running run is reported, and so how soon a stop lands.
+	// Heartbeat is how often a running run is reported. Telara hears a stop from the held
+	// wait (watchStop), so this only has to keep the session and grant leases fresh: it
+	// defaults to leaseRenewal and is never longer. Without a wait it is also how soon a
+	// stop lands.
 	Heartbeat time.Duration
 	Log       io.Writer
 	// Key is the runner's own key, from LoadKey. The run's session is bound to it.
@@ -283,7 +287,7 @@ func (r *Runner) probeSignIn() error {
 // Waiter is the long-poll the person's Telara session offers (TENG-4094 E8). A Control that
 // also implements it is woken when a run appears instead of listing on a timer.
 type Waiter interface {
-	WaitHandoffRuns(ctx context.Context, catalogKeys []string, version string) (*api.HandoffRunsWait, error)
+	WaitHandoffRuns(ctx context.Context, catalogKeys []string, version string, runningExecutionIDs []string) (*api.HandoffRunsWait, error)
 }
 
 // fallbackRelist is how often the runner re-lists even when no wake came.
@@ -312,7 +316,7 @@ func (r *Runner) Loop(ctx context.Context, every time.Duration) error {
 			if ctx.Err() != nil {
 				return nil
 			}
-			w, err := waiter.WaitHandoffRuns(ctx, []string{CodexCatalogKey}, version)
+			w, err := waiter.WaitHandoffRuns(ctx, []string{CodexCatalogKey}, version, nil)
 			if err != nil {
 				if ctx.Err() != nil {
 					return nil
@@ -481,6 +485,7 @@ func (r *Runner) renewDuringSetup(ctx context.Context, cancel context.CancelFunc
 	done, finished := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(finished)
+		// poll-exception: (c) client behind NAT, lease renewal while setup runs, backed by the server-side lease expiry
 		ticker := time.NewTicker(leaseRenewal)
 		defer ticker.Stop()
 		for {
@@ -516,7 +521,7 @@ func (r *Runner) renewDuringSetup(ctx context.Context, cancel context.CancelFunc
 func (r *Runner) watch(ctx context.Context, run api.HandoffRun, claim *api.HandoffRunClaim, agent *codex, report func(string)) error {
 	every := r.Heartbeat
 	if every <= 0 {
-		every = 5 * time.Second
+		every = leaseRenewal
 	}
 	if every > leaseRenewal {
 		every = leaseRenewal
@@ -530,6 +535,11 @@ func (r *Runner) watch(ctx context.Context, run api.HandoffRun, claim *api.Hando
 		outcome, waitErr = agent.waitTurn(turnCtx)
 		close(done)
 	}()
+	// A stop reaches the held wait when Telara ends the hold (its 15 s backstop re-list),
+	// so the stop bound is that plus one heartbeat. Telara's session and grant expiry are
+	// time based and not carried by the wait, so this report still runs.
+	stopped := r.watchStop(turnCtx, run.ExecutionID, every)
+	// poll-exception: (c) client behind NAT, session and grant expiry are time based, backed by the server-side lease and the held stop wait
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	end := func(reason string) error {
@@ -556,6 +566,8 @@ func (r *Runner) watch(ctx context.Context, run api.HandoffRun, claim *api.Hando
 				report(api.HandoffRunFailed)
 			}
 			return nil
+		case <-stopped:
+			return end("Telara asked it to stop")
 		case <-ticker.C:
 			stop, _, err := r.Control.ReportHandoffRun(ctx, run.ExecutionID, claim.IncarnationID, api.HandoffRunRunning)
 			if err != nil {
@@ -569,6 +581,50 @@ func (r *Runner) watch(ctx context.Context, run api.HandoffRun, claim *api.Hando
 			}
 		}
 	}
+}
+
+// minWaitGap keeps a wait that answers at once with nothing (a Telara that ignores
+// running_execution_ids) from becoming a hot loop.
+const minWaitGap = time.Second
+
+// watchStop holds the long-poll with this run named as running and closes the returned
+// channel when Telara lists it in stopped_execution_ids. It never closes the channel for
+// any other reason. A Control without the wait returns a channel that never closes, so the
+// heartbeat report is the stop path. A failed wait is retried after retry, and ends with ctx.
+func (r *Runner) watchStop(ctx context.Context, executionID string, retry time.Duration) <-chan struct{} {
+	stopped := make(chan struct{})
+	waiter, ok := r.Control.(Waiter)
+	if !ok {
+		return stopped
+	}
+	go func() {
+		version := ""
+		for ctx.Err() == nil {
+			began := time.Now()
+			w, err := waiter.WaitHandoffRuns(ctx, []string{CodexCatalogKey}, version, []string{executionID})
+			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				r.logf("run %s: stop wait failed, the heartbeat still reports: %v", executionID, err)
+				if !sleepCtx(ctx, retry) {
+					return
+				}
+				continue
+			}
+			if slices.Contains(w.StoppedExecutionIDs, executionID) {
+				close(stopped)
+				return
+			}
+			if w.Changed {
+				version = w.Version
+			}
+			if gap := minWaitGap - time.Since(began); gap > 0 && !sleepCtx(ctx, gap) {
+				return
+			}
+		}
+	}()
+	return stopped
 }
 
 // firstTurn is the one input the agent receives: the approved brief, the run's own

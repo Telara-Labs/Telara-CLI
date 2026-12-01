@@ -67,6 +67,7 @@ func PollForToken(ctx context.Context, client *api.Client, deviceCode string, in
 			select {
 			case <-ctx.Done():
 				return "", fmt.Errorf("failed to poll for token: %w", err)
+			// poll-exception: (a) device authorization (RFC 8628) is polled by spec, backed by the server's interval and expiry
 			case <-time.After(pollInterval):
 			}
 			continue
@@ -82,6 +83,7 @@ func PollForToken(ctx context.Context, client *api.Client, deviceCode string, in
 			select {
 			case <-ctx.Done():
 				return "", ctx.Err()
+			// poll-exception: (a) device authorization (RFC 8628) is polled by spec, backed by the server's interval and expiry
 			case <-time.After(pollInterval):
 			}
 		case "expired":

@@ -107,12 +107,16 @@ type HandoffRunsWait struct {
 	Runs    []HandoffRun `json:"runs"`
 	Version string       `json:"version"`
 	Changed bool         `json:"changed"`
+	// StoppedExecutionIDs are the runs sent as running that must stop, in the order sent.
+	StoppedExecutionIDs []string `json:"stopped_execution_ids"`
 }
 
 // WaitHandoffRuns holds the runner's outbound call until the runs waiting for this person
 // differ from version, or the server's 50 second hold ends. It uses a client whose timeout
-// outlasts the hold (TENG-4094 E8).
-func (c *Client) WaitHandoffRuns(ctx context.Context, catalogKeys []string, version string) (*HandoffRunsWait, error) {
+// outlasts the hold (TENG-4094 E8). runningExecutionIDs are the runs this runner is running
+// now: one that is no longer the caller's live run ends the hold and comes back in
+// StoppedExecutionIDs, so a stop reaches the runner without its own report (TENG-4094 C2).
+func (c *Client) WaitHandoffRuns(ctx context.Context, catalogKeys []string, version string, runningExecutionIDs []string) (*HandoffRunsWait, error) {
 	long := *c
 	hc := *c.HTTPClient
 	hc.Timeout = 90 * time.Second
@@ -122,6 +126,9 @@ func (c *Client) WaitHandoffRuns(ctx context.Context, catalogKeys []string, vers
 		q.Add("catalog_key", key)
 	}
 	q.Set("version", version)
+	for _, id := range runningExecutionIDs {
+		q.Add("running_execution_id", id)
+	}
 	var resp HandoffRunsWait
 	if err := long.do(ctx, "GET", "/v1/cli/handoff-runs/wait?"+q.Encode(), nil, &resp); err != nil {
 		return nil, err

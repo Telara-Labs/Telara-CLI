@@ -164,6 +164,7 @@ func (f *fake) turn(mode string) {
 			case <-f.interrupt:
 				finish("interrupted")
 				return
+			// poll-exception: (d) test double for the external provider only, bounded by the interrupt
 			case <-time.After(200 * time.Millisecond):
 				for name := range f.servers {
 					f.call(name, "tools/call")

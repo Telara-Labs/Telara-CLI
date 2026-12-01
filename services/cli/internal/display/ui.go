@@ -133,6 +133,7 @@ func (s *Spinner) Start(msg string) {
 
 	go func() {
 		defer close(s.doneCh)
+		// poll-exception: (c) terminal spinner animation, not a data poll, ends with the spinner
 		ticker := time.NewTicker(80 * time.Millisecond)
 		defer ticker.Stop()
 		i := 0
