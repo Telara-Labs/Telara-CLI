@@ -9,7 +9,7 @@ require (
 	github.com/pelletier/go-toml/v2 v2.2.4
 	github.com/spf13/cobra v1.8.0
 	github.com/stretchr/testify v1.11.1
-	gitlab.com/telara-labs/telara-utilities/go/pollguard v0.0.0-20261201031637-5ded45452fa9
+	gitlab.com/telara-labs/telara-utilities/go/pollguard v0.0.0-20261203210217-0afb2609a300
 	golang.org/x/crypto v0.49.0
 	golang.org/x/term v0.41.0
 	gopkg.in/yaml.v3 v3.0.1
