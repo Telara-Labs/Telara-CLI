@@ -1,0 +1,16 @@
+extensions:
+  github:
+    enabled: true
+    type: stdio
+    name: github
+    cmd: npx
+    args:
+      - "-y"
+      - "@modelcontextprotocol/server-github"
+    timeout: 300
+  remote-docs:
+    enabled: true
+    type: streamable_http
+    name: remote-docs
+    uri: https://mcp.example.com/mcp
+    timeout: 300

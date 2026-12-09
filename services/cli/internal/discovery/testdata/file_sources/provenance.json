@@ -1,0 +1,86 @@
+{
+  "amazon_q__global.json": {
+    "documented_format": "Amazon Q Developer mcp.json (mcpServers object)",
+    "provenance": "authored from documented config shape, not a recorded file from a real machine"
+  },
+  "amazon_q__project.json": {
+    "documented_format": "Amazon Q Developer mcp.json (mcpServers object)",
+    "provenance": "authored from documented config shape, not a recorded file from a real machine"
+  },
+  "claude_code__global.json": {
+    "documented_format": "Claude Code mcpServers object",
+    "provenance": "authored from documented config shape, not a recorded file from a real machine"
+  },
+  "claude_code__managed.json": {
+    "documented_format": "Claude Code mcpServers object",
+    "provenance": "authored from documented config shape, not a recorded file from a real machine"
+  },
+  "claude_code__project.json": {
+    "documented_format": "Claude Code mcpServers object",
+    "provenance": "authored from documented config shape, not a recorded file from a real machine"
+  },
+  "cline__global.json": {
+    "documented_format": "Cline MCP settings (mcpServers object)",
+    "provenance": "authored from documented config shape, not a recorded file from a real machine"
+  },
+  "continue_dev__global.yaml": {
+    "documented_format": "Continue config.yaml (mcpServers list)",
+    "provenance": "authored from documented config shape, not a recorded file from a real machine"
+  },
+  "cursor__global.json": {
+    "documented_format": "Cursor mcp.json (mcpServers object)",
+    "provenance": "authored from documented config shape, not a recorded file from a real machine"
+  },
+  "cursor__project.json": {
+    "documented_format": "Cursor mcp.json (mcpServers object)",
+    "provenance": "authored from documented config shape, not a recorded file from a real machine"
+  },
+  "factory__global.json": {
+    "documented_format": "Factory Droid mcp.json (mcpServers object with type)",
+    "provenance": "authored from documented config shape, not a recorded file from a real machine"
+  },
+  "factory__project.json": {
+    "documented_format": "Factory Droid mcp.json (mcpServers object with type)",
+    "provenance": "authored from documented config shape, not a recorded file from a real machine"
+  },
+  "gemini_code_assist__global.json": {
+    "documented_format": "Gemini CLI settings.json (mcpServers object)",
+    "provenance": "authored from documented config shape, not a recorded file from a real machine"
+  },
+  "gemini_code_assist__project.json": {
+    "documented_format": "Gemini CLI settings.json (mcpServers object)",
+    "provenance": "authored from documented config shape, not a recorded file from a real machine"
+  },
+  "goose__global.yaml": {
+    "documented_format": "Goose config.yaml (extensions mapping, cmd/uri)",
+    "provenance": "authored from documented config shape, not a recorded file from a real machine"
+  },
+  "openai_codex__global.toml": {
+    "documented_format": "Codex config.toml ([mcp_servers.NAME] tables)",
+    "provenance": "authored from documented config shape, not a recorded file from a real machine"
+  },
+  "openai_codex__project.toml": {
+    "documented_format": "Codex config.toml ([mcp_servers.NAME] tables)",
+    "provenance": "authored from documented config shape, not a recorded file from a real machine"
+  },
+  "sourcegraph_cody__global.json": {
+    "documented_format": "Amp settings.json (literal key amp.mcpServers)",
+    "provenance": "authored from documented config shape, not a recorded file from a real machine"
+  },
+  "sourcegraph_cody__project.json": {
+    "documented_format": "Amp settings.json (literal key amp.mcpServers)",
+    "provenance": "authored from documented config shape, not a recorded file from a real machine"
+  },
+  "vscode__project.json": {
+    "documented_format": "VS Code mcp.json (servers object with type)",
+    "provenance": "authored from documented config shape, not a recorded file from a real machine"
+  },
+  "windsurf__global.json": {
+    "documented_format": "Windsurf mcp_config.json (mcpServers object)",
+    "provenance": "authored from documented config shape, not a recorded file from a real machine"
+  },
+  "windsurf__project.json": {
+    "documented_format": "Windsurf mcp_config.json (mcpServers object)",
+    "provenance": "authored from documented config shape, not a recorded file from a real machine"
+  }
+}
