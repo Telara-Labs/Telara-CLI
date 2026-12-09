@@ -1,0 +1,136 @@
+{
+  "schemaVersion": "ai-estate-discovery-report/v1",
+  "collector": {
+    "collectorKind": "cli",
+    "collectorVersion": "0.0.0-test",
+    "installationKey": "install-test-key",
+    "nonHumanPrincipal": false
+  },
+  "scanId": "scan-wire-golden",
+  "collectionStartedAt": "2026-07-29T15:00:00Z",
+  "collectionCompletedAt": "2026-07-29T15:00:05.123456789Z",
+  "scopes": [
+    {
+      "sourceScope": "claude:global",
+      "providerNamespace": "claude",
+      "pathClass": "user_home_dotfile",
+      "collectionStatus": "AI_ESTATE_COLLECTION_STATUS_FAILED",
+      "errorClass": "json_parse"
+    },
+    {
+      "sourceScope": "cursor:global",
+      "providerNamespace": "cursor",
+      "pathClass": "user_home_dotfile",
+      "collectionStatus": "AI_ESTATE_COLLECTION_STATUS_COMPLETE"
+    },
+    {
+      "sourceScope": "gemini:global",
+      "providerNamespace": "gemini",
+      "pathClass": "user_home_dotfile",
+      "collectionStatus": "AI_ESTATE_COLLECTION_STATUS_COMPLETE"
+    },
+    {
+      "sourceScope": "local_credentials:global",
+      "providerNamespace": "local_credentials",
+      "pathClass": "user_global",
+      "collectionStatus": "AI_ESTATE_COLLECTION_STATUS_COMPLETE"
+    },
+    {
+      "sourceScope": "vscode:global",
+      "providerNamespace": "vscode",
+      "pathClass": "managed_system",
+      "collectionStatus": "AI_ESTATE_COLLECTION_STATUS_PARTIAL",
+      "errorClass": "scope_unsupported"
+    }
+  ],
+  "resourceAssertions": [
+    {
+      "sourceScope": "cursor:global",
+      "sourceAssertionId": "cursor:global|local-tool",
+      "providerNamespace": "cursor",
+      "resourceKind": "AI_ESTATE_RESOURCE_KIND_MCP_CLIENT_CONFIGURATION",
+      "serverName": "local-tool",
+      "transport": "stdio",
+      "commandIdentity": "npx",
+      "argCount": 2,
+      "credentialClass": "AI_ESTATE_CREDENTIAL_CLASS_ENV_REFERENCED",
+      "credentialKeyHint": "API_KEY",
+      "controlState": "AI_ESTATE_CONTROL_STATE_DISCOVERED_UNMEDIATED",
+      "observedAt": "2026-07-29T15:00:05.123456789Z",
+      "managedPolicyDenied": true
+    },
+    {
+      "sourceScope": "cursor:global",
+      "sourceAssertionId": "cursor:global|oauth-server",
+      "providerNamespace": "cursor",
+      "resourceKind": "AI_ESTATE_RESOURCE_KIND_MCP_CLIENT_CONFIGURATION",
+      "serverName": "oauth-server",
+      "transport": "http",
+      "endpointHost": "oauth.example.com",
+      "argCount": 0,
+      "credentialClass": "AI_ESTATE_CREDENTIAL_CLASS_OAUTH_MANAGED",
+      "controlState": "AI_ESTATE_CONTROL_STATE_DISCOVERED_UNMEDIATED",
+      "observedAt": "2026-07-29T15:00:05.123456789Z"
+    },
+    {
+      "sourceScope": "cursor:global",
+      "sourceAssertionId": "cursor:global|remote",
+      "providerNamespace": "cursor",
+      "resourceKind": "AI_ESTATE_RESOURCE_KIND_MCP_CLIENT_CONFIGURATION",
+      "serverName": "remote",
+      "transport": "http",
+      "endpointHost": "mcp.example.com",
+      "argCount": 0,
+      "credentialClass": "AI_ESTATE_CREDENTIAL_CLASS_INLINE",
+      "credentialKeyHint": "Authorization",
+      "controlState": "AI_ESTATE_CONTROL_STATE_DISCOVERED_UNMEDIATED",
+      "observedAt": "2026-07-29T15:00:05.123456789Z"
+    },
+    {
+      "sourceScope": "cursor:global",
+      "sourceAssertionId": "cursor:global|reviewer|project:app",
+      "providerNamespace": "cursor",
+      "resourceKind": "AI_ESTATE_RESOURCE_KIND_AGENT_SKILL",
+      "serverName": "reviewer",
+      "transport": "stdio",
+      "argCount": 0,
+      "credentialClass": "AI_ESTATE_CREDENTIAL_CLASS_NONE",
+      "controlState": "AI_ESTATE_CONTROL_STATE_DISCOVERED_UNMEDIATED",
+      "observedAt": "2026-07-29T15:00:05.123456789Z",
+      "skillDescription": "Reviews diffs",
+      "contentHash": "3f2b8c1d9a7e4f60112233445566778899aabbccddeeff00112233445566778",
+      "referencedFileCount": 3,
+      "hasExecutable": true
+    },
+    {
+      "sourceScope": "local_credentials:global",
+      "sourceAssertionId": "local_credentials:global|claude-code|calendar|client-123.apps.example.com",
+      "providerNamespace": "claude-code",
+      "resourceKind": "AI_ESTATE_RESOURCE_KIND_CREDENTIAL_BINDING",
+      "serverName": "client-123.apps.example.com",
+      "transport": "unknown",
+      "argCount": 0,
+      "credentialClass": "AI_ESTATE_CREDENTIAL_CLASS_INLINE",
+      "credentialKeyHint": "env.GOOGLE_REFRESH_TOKEN",
+      "controlState": "AI_ESTATE_CONTROL_STATE_DISCOVERED_UNMEDIATED",
+      "observedAt": "2026-07-29T15:00:05.123456789Z",
+      "oauthClientId": "client-123.apps.example.com",
+      "credentialState": "present"
+    },
+    {
+      "sourceScope": "local_credentials:global",
+      "sourceAssertionId": "local_credentials:global|openai-codex|drive|client-456.apps.example.com",
+      "providerNamespace": "openai-codex",
+      "resourceKind": "AI_ESTATE_RESOURCE_KIND_CREDENTIAL_BINDING",
+      "serverName": "client-456.apps.example.com",
+      "transport": "unknown",
+      "argCount": 0,
+      "credentialClass": "AI_ESTATE_CREDENTIAL_CLASS_NONE",
+      "credentialKeyHint": "env.TOKEN",
+      "controlState": "AI_ESTATE_CONTROL_STATE_DISCOVERED_UNMEDIATED",
+      "observedAt": "2026-07-29T15:00:05.123456789Z",
+      "oauthClientId": "client-456.apps.example.com",
+      "credentialState": "quarantined"
+    }
+  ]
+}
