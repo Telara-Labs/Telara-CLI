@@ -17,7 +17,7 @@ func TestForward_UnknownPathIsNotSent(t *testing.T) {
 	}))
 	defer upstream.Close()
 	req := httptest.NewRequest(http.MethodPost, "http://capture.local/v1/chat/completions", strings.NewReader("secret prompt"))
-	if _, err := forwardOnce(time.Unix(0, 0), upstream.URL, req, "mcp-key"); err == nil || !strings.Contains(err.Error(), "is not forwarded") {
+	if _, err := forwardOnce(time.Unix(0, 0), upstream.URL, req, "mcp-key", nil); err == nil || !strings.Contains(err.Error(), "is not forwarded") {
 		t.Fatalf("%v", err)
 	}
 	if hits != 0 {
@@ -41,7 +41,7 @@ func TestForward_AddsAPIKeyOnlyWhenTheClientDidNotSendOne(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "http://capture.local/mediated/v1/messages", strings.NewReader(secret))
 	req.Header.Set("Authorization", "Bearer sk-provider")
 	req.ContentLength = int64(len(secret))
-	event, err := forwardOnce(time.Unix(10, 0), upstream.URL, req, "mcp-key")
+	event, err := forwardOnce(time.Unix(10, 0), upstream.URL, req, "mcp-key", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func TestForward_AddsAPIKeyOnlyWhenTheClientDidNotSendOne(t *testing.T) {
 
 	req = httptest.NewRequest(http.MethodPost, "http://capture.local/mediated/v1/chat/completions", nil)
 	req.Header.Set("X-Telara-Api-Key", "client-key")
-	event, err = forwardOnce(time.Unix(10, 0), upstream.URL, req, "mcp-key")
+	event, err = forwardOnce(time.Unix(10, 0), upstream.URL, req, "mcp-key", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestForward_MCPLeavesTheClientKeyUntouched(t *testing.T) {
 	defer upstream.Close()
 	req := httptest.NewRequest(http.MethodPost, "http://capture.local/mcp", nil)
 	req.Header.Set("Authorization", "Bearer client-mcp")
-	event, err := forwardOnce(time.Unix(0, 0), upstream.URL, req, "proxy-mcp-key")
+	event, err := forwardOnce(time.Unix(0, 0), upstream.URL, req, "proxy-mcp-key", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

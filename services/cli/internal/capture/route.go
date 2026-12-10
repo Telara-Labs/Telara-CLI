@@ -24,8 +24,9 @@ func routeClass(path string) (string, bool) {
 // forwardOnce sends one request to the Telara base URL. The client's
 // Authorization header is copied and never replaced. X-Telara-Api-Key is
 // added only for an LLM call that did not already send one. The body is
-// copied upstream and is not stored on the event.
-func forwardOnce(now time.Time, base string, req *http.Request, mcpKey string) (Event, error) {
+// copied upstream and is not stored on the event. dst receives the upstream
+// status and body when it is set. The body is still not stored on the event.
+func forwardOnce(now time.Time, base string, req *http.Request, mcpKey string, dst http.ResponseWriter) (Event, error) {
 	class, ok := routeClass(req.URL.Path)
 	if !ok {
 		return Event{}, fmt.Errorf("capture path %s is not forwarded", req.URL.Path)
@@ -51,7 +52,16 @@ func forwardOnce(now time.Time, base string, req *http.Request, mcpKey string) (
 		return Event{}, err
 	}
 	defer resp.Body.Close()
-	n, err := io.Copy(io.Discard, resp.Body)
+	var n int64
+	if dst == nil {
+		n, err = io.Copy(io.Discard, resp.Body)
+	} else {
+		if ct := resp.Header.Get("Content-Type"); ct != "" {
+			dst.Header().Set("Content-Type", ct)
+		}
+		dst.WriteHeader(resp.StatusCode)
+		n, err = io.Copy(dst, resp.Body)
+	}
 	if err != nil {
 		return Event{}, err
 	}
