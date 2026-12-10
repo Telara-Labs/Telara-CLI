@@ -1,11 +1,29 @@
 package capture
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"strconv"
 	"strings"
 )
+
+// destinationBlockedBody is the only CONNECT refusal body the plan names.
+const destinationBlockedBody = `{"error":{"code":"destination_blocked"}}`
+
+type destinationBlocked struct{ host string }
+
+func (e *destinationBlocked) Error() string {
+	return fmt.Sprintf("connect destination %q is blocked", e.host)
+}
+
+// DestinationBlocked reports a refusal that must be the destination_blocked body.
+func DestinationBlocked(err error) bool {
+	var blocked *destinationBlocked
+	return errors.As(err, &blocked)
+}
 
 // DialTarget decides the single address a CONNECT tunnel may use. The port
 // must be 443. A blocked host is refused. A name is resolved once, and the
@@ -20,7 +38,7 @@ func DialTarget(host string, port int, blocked []string, resolve func(string) ([
 		return "", fmt.Errorf("connect port %d is not allowed", port)
 	}
 	if hostBlocked(host, blocked) {
-		return "", fmt.Errorf("connect destination %q is blocked", host)
+		return "", &destinationBlocked{host: host}
 	}
 	if ip := net.ParseIP(host); ip != nil {
 		if !publicIP(ip) {
@@ -44,6 +62,23 @@ func DialTarget(host string, port int, blocked []string, resolve func(string) ([
 		}
 	}
 	return net.JoinHostPort(ips[0].String(), strconv.Itoa(port)), nil
+}
+
+// WriteConnect answers a CONNECT. A blocked host gets HTTP 403 and the
+// destination_blocked body, and is not resolved. Any other refusal is returned
+// without that body. A permitted host is not written here. The caller dials
+// the returned address, which is an IP and a port, never the hostname.
+func WriteConnect(w http.ResponseWriter, host string, port int, blocked []string, resolve func(string) ([]net.IP, error)) (string, error) {
+	addr, err := DialTarget(host, port, blocked, resolve)
+	if DestinationBlocked(err) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		if _, writeErr := io.WriteString(w, destinationBlockedBody); writeErr != nil {
+			return "", writeErr
+		}
+		return "", err
+	}
+	return addr, err
 }
 
 func hostBlocked(host string, blocked []string) bool {

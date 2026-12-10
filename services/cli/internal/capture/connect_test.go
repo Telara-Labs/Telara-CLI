@@ -2,6 +2,7 @@ package capture
 
 import (
 	"net"
+	"net/http/httptest"
 	"testing"
 )
 
@@ -63,5 +64,35 @@ func TestConnect_DialsResolvedAddressOnly(t *testing.T) {
 		return []net.IP{net.ParseIP("1.1.1.1"), net.ParseIP("10.0.0.1")}, nil
 	}); err == nil {
 		t.Fatal("a name that also resolves privately was accepted")
+	}
+}
+
+func TestConnect_BlockedDestinationIs403(t *testing.T) {
+	for _, host := range []string{"api.moonshot.cn", "API.Moonshot.CN"} {
+		rec := httptest.NewRecorder()
+		addr, err := WriteConnect(rec, host, 443, []string{"*.moonshot.cn"}, func(string) ([]net.IP, error) {
+			t.Fatal("a blocked host was resolved")
+			return nil, nil
+		})
+		if addr != "" || !DestinationBlocked(err) {
+			t.Fatalf("%s addr %q err %v", host, addr, err)
+		}
+		if rec.Code != 403 || rec.Body.String() != `{"error":{"code":"destination_blocked"}}` {
+			t.Fatalf("%s status %d body %s", host, rec.Code, rec.Body.String())
+		}
+	}
+	rec := httptest.NewRecorder()
+	addr, err := WriteConnect(rec, "example.com", 443, []string{"api.moonshot.cn"}, func(string) ([]net.IP, error) {
+		return []net.IP{net.ParseIP("1.1.1.1")}, nil
+	})
+	if err != nil || addr != "1.1.1.1:443" || rec.Body.Len() != 0 {
+		t.Fatalf("addr %s err %v body %q", addr, err, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	if _, err := WriteConnect(rec, "example.com", 25, []string{"example.com"}, func(string) ([]net.IP, error) {
+		t.Fatal("a refused port was resolved")
+		return nil, nil
+	}); DestinationBlocked(err) || rec.Body.Len() != 0 {
+		t.Fatalf("port refusal became destination_blocked: %v body %q", err, rec.Body.String())
 	}
 }
