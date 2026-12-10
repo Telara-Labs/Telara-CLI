@@ -9,6 +9,33 @@ import (
 	"time"
 )
 
+func TestObservedStore_ProtocolSplitsTheCount(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "observed.json")
+	store, err := OpenObservedStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	base := Pair{Host: "api.openai.com", Port: 443, ProcessIdentity: "sha256:abc", Strength: "path_hash"}
+	tls := base
+	tls.Protocol = "tls"
+	ssh := base
+	ssh.Protocol = "ssh"
+	if _, err := store.Record(tls, 10, false, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Record(ssh, 4, false, now); err != nil {
+		t.Fatal(err)
+	}
+	obs, _, _ := store.snapshot()
+	if len(obs) != 2 || obs[0].Protocol == obs[1].Protocol {
+		t.Fatalf("%+v", obs)
+	}
+	if strings.Contains(pairKey(tls), "secret") {
+		t.Fatal("the pair key stored bytes")
+	}
+}
+
 func TestObservedStore_FirstSightAndCounters(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "capture", "observed.json")
 	store, err := OpenObservedStore(path)

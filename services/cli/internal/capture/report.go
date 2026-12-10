@@ -115,6 +115,7 @@ func assertionFor(scope string, item Observation) (discovery.ResourceAssertion, 
 		ObservedVia:             "connect",
 		ObservedParentChain:     parentChainText(item.ParentChain),
 		ObservedChainTruncated:  item.ChainTruncated,
+		ObservedProtocol:        item.Protocol,
 	}, true
 }
 

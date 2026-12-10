@@ -39,6 +39,18 @@ func TestBuildReports_ScopeAlwaysPartial(t *testing.T) {
 	if got.ObservedParentChain != `["/sbin/launchd"]` || got.ObservedChainTruncated {
 		t.Fatalf("chain %s truncated %v", got.ObservedParentChain, got.ObservedChainTruncated)
 	}
+	obs[0].Protocol = "tls"
+	named, err := BuildReports(collector, "2026-12-09", obs, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if named[0].ResourceAssertions[0].ObservedProtocol != "tls" {
+		t.Fatalf("protocol %q", named[0].ResourceAssertions[0].ObservedProtocol)
+	}
+	raw := named[0].ResourceAssertions[0]
+	if strings.Contains(raw.ObservedProtocol, "0x16") {
+		t.Fatal("the report stored the sniffed bytes")
+	}
 }
 
 func TestBuildReports_PagesOf500(t *testing.T) {

@@ -145,6 +145,8 @@ type ResourceAssertion struct {
 	// It is not a header and it is not sent to a model provider.
 	ObservedParentChain    string `json:"observedParentChain,omitempty"`
 	ObservedChainTruncated bool   `json:"observedChainTruncated,omitempty"`
+	// ObservedProtocol is tls, http, ssh, or unknown. It is a name, not bytes.
+	ObservedProtocol string `json:"observedProtocol,omitempty"`
 }
 
 // DiscoveryReport is the unit the collector submits. It is idempotent on

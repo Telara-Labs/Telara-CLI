@@ -260,6 +260,86 @@ func TestServe_PermittedConnectDialsTheResolvedAddress(t *testing.T) {
 	if strings.Contains(string(raw), payload) || strings.Contains(string(raw), "pong") {
 		t.Fatalf("event stored tunnel bytes %s", raw)
 	}
+	if len(proxy.Events()) != 1 || proxy.Events()[0].Protocol != "unknown" {
+		t.Fatalf("protocol %+v", proxy.Events())
+	}
+}
+
+func TestServe_TunnelNamesTLSWithoutStoringBytes(t *testing.T) {
+	hello := append([]byte{0x16, 0x03, 0x03, 0x00, 0x01, 0x01}, []byte("secret-body")...)
+	echo, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echo.Close()
+	got := make(chan []byte, 1)
+	go func() {
+		c, err := echo.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+		buf := make([]byte, len(hello))
+		_, _ = io.ReadFull(c, buf)
+		got <- buf
+		c.Close()
+	}()
+	proxy := &Proxy{
+		ServiceUID: 501,
+		Peer:       func(net.Conn) (int, error) { return 501, nil },
+		Resolve:    func(string) ([]net.IP, error) { return []net.IP{net.ParseIP("1.1.1.1")}, nil },
+		Dial: func(context.Context, string, string) (net.Conn, error) {
+			return net.Dial("tcp", echo.Addr().String())
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ln, err := listenCapture(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go proxy.Serve(ctx, ln)
+	conn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.WriteString(conn, "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(reader, &http.Request{Method: http.MethodConnect})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if _, err := conn.Write(hello); err != nil {
+		t.Fatal(err)
+	}
+	if tcp, ok := conn.(*net.TCPConn); ok {
+		_ = tcp.CloseWrite()
+	}
+	var seen []byte
+	select {
+	case seen = <-got:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the dialed side did not see the hello")
+	}
+	if string(seen) != string(hello) {
+		t.Fatalf("forwarded %q", seen)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && len(proxy.Events()) == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	raw, _ := json.Marshal(proxy.Events())
+	if len(proxy.Events()) != 1 || proxy.Events()[0].Protocol != "tls" || strings.Contains(string(raw), "secret-body") {
+		t.Fatalf("event %s", raw)
+	}
 }
 
 func TestServe_PastTheDeadlineRefusesUntilContact(t *testing.T) {

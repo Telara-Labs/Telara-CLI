@@ -203,12 +203,16 @@ func (p *Proxy) serveConnect(w http.ResponseWriter, r *http.Request) {
 	if _, err := io.WriteString(client, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
 		return
 	}
+	clientReader := bufio.NewReader(client)
+	prefix, _ := clientReader.Peek(8)
+	protocol := sniffProtocol(prefix)
+	sight.Pair.Protocol = protocol
 	var toUp, toClient int64
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		toUp, _ = io.Copy(upstream, client)
+		toUp, _ = io.Copy(upstream, clientReader)
 		if cw, ok := upstream.(interface{ CloseWrite() error }); ok {
 			_ = cw.CloseWrite()
 		}
@@ -216,7 +220,7 @@ func (p *Proxy) serveConnect(w http.ResponseWriter, r *http.Request) {
 	toClient, _ = io.Copy(client, upstream)
 	wg.Wait()
 	p.finishSight(sight, toUp+toClient, false)
-	event := Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusOK, Bytes: toUp + toClient}
+	event := Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusOK, Bytes: toUp + toClient, Protocol: protocol}
 	if p.profile().SWG.Mode == "chain" {
 		event.UpstreamProxy = p.profile().SWG.UpstreamProxy
 	}

@@ -30,6 +30,9 @@ type Event struct {
 	Bypassed      bool
 	UpstreamProxy string
 	InspectedBy   string
+	// Protocol is the name sniffed from the first tunneled bytes. The bytes
+	// themselves are not a field.
+	Protocol string
 }
 
 // recordedCaller is the proven identity kept with an event. It stores the

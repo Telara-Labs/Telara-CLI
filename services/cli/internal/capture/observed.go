@@ -34,6 +34,9 @@ type Pair struct {
 	// of the pair identity, so two chains for one process stay one count.
 	ParentChain    []string `json:"parent_chain,omitempty"`
 	ChainTruncated bool     `json:"chain_truncated,omitempty"`
+	// Protocol is tls, http, ssh, or unknown. It splits the count. The sniffed
+	// bytes are not stored.
+	Protocol string `json:"protocol,omitempty"`
 }
 
 // Observation is the counters for one pair.
@@ -203,7 +206,7 @@ func (s *ObservedStore) save() error {
 }
 
 func pairKey(p Pair) string {
-	return p.Host + "\n" + fmt.Sprint(p.Port) + "\n" + p.ProcessIdentity + "\n" + p.Strength + "\n" + p.ClientKind
+	return p.Host + "\n" + fmt.Sprint(p.Port) + "\n" + p.ProcessIdentity + "\n" + p.Strength + "\n" + p.ClientKind + "\n" + p.Protocol
 }
 
 // capParentChain keeps the nearest 16 parents. A longer chain is truncated.
