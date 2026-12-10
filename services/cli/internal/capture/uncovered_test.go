@@ -34,3 +34,9 @@ func TestRawGitPush_IsNamedUncovered(t *testing.T) {
 		t.Fatal(RawGitPushUncovered)
 	}
 }
+
+func TestOtherUser_IsNamedUncovered(t *testing.T) {
+	if OtherUserUncovered != "a second user on this host that the proxy does not see is not covered" {
+		t.Fatal(OtherUserUncovered)
+	}
+}

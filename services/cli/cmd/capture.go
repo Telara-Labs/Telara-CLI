@@ -292,6 +292,7 @@ func captureStatusText() string {
 	}
 	lines = append(lines, "a failed peer lookup follows the fail closed mode")
 	lines = append(lines, capture.RawGitPushUncovered)
+	lines = append(lines, capture.OtherUserUncovered)
 	for _, w := range agent.AllWriters() {
 		lines = append(lines, agent.CaptureBaseURLLine(w))
 		lines = append(lines, agent.CaptureProviderKeyLine(w))
