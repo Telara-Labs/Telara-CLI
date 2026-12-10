@@ -123,8 +123,9 @@ func (c *Client) RetireCollector(ctx context.Context, installationKey string) (b
 
 // ReceiverWait is one answer of the device receiver's held wait (TENG-3921).
 type ReceiverWait struct {
-	Version string `json:"version"`
-	Changed bool   `json:"changed"`
+	Version        string          `json:"version"`
+	Changed        bool            `json:"changed"`
+	CaptureProfile json.RawMessage `json:"capture_profile"`
 }
 
 // RegisterEstateReceiver binds the client's DPoP key (Prover) to this device.

@@ -34,6 +34,9 @@ type Control interface {
 type Receiver struct {
 	Control         Control
 	InstallationKey string
+	// OnWait sees every successful wait. A nil hook changes nothing. Capture
+	// uses it to swap the profile. It does not decide whether Act runs.
+	OnWait func(*api.ReceiverWait)
 	// Act runs the device's enforcement and reports the machine (telara scan).
 	Act func(ctx context.Context) error
 	// Fallback overrides the five minute fallback check; zero uses Fallback.
@@ -105,6 +108,9 @@ func (r *Receiver) Run(ctx context.Context) error {
 			}
 			sleep(ctx, retry)
 			continue
+		}
+		if r.OnWait != nil && w != nil {
+			r.OnWait(w)
 		}
 		switch {
 		case w.Changed || version == "":

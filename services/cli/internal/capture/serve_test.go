@@ -366,3 +366,54 @@ func TestServe_BypassFileUploadsOnTheNextContact(t *testing.T) {
 		t.Fatalf("status %d hits %d uploaded %d left %d err %v", second.StatusCode, hits, len(uploaded), len(left), err)
 	}
 }
+
+func TestServe_ProfileWaitChangesTheFailModeAndABadWaitDoesNot(t *testing.T) {
+	var hits int
+	api := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits++ })}
+	apiLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer api.Close()
+	go api.Serve(apiLn)
+	proxy := &Proxy{
+		APIURL:     "http://" + apiLn.Addr().String(),
+		ServiceUID: 501,
+		Peer:       func(net.Conn) (int, error) { return 501, nil },
+		Reachable:  func() bool { return false },
+		Profile:    func() Profile { return DefaultProfile() },
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ln, err := listenCapture(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go proxy.Serve(ctx, ln)
+	post := func() int {
+		t.Helper()
+		resp, err := http.Post("http://"+ln.Addr().String()+"/mediated/v1/messages", "application/json", strings.NewReader("{}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if post() != 503 || hits != 0 {
+		t.Fatalf("closed status hits %d", hits)
+	}
+	open := json.RawMessage(`{"fail_mode":{"llm":"fail_open","mcp":"fail_closed","other":"fail_closed"},"max_offline_seconds":600}`)
+	if err := proxy.ApplyProfileWait(open); err != nil {
+		t.Fatal(err)
+	}
+	if post() != 200 || hits != 1 {
+		t.Fatalf("open status hits %d", hits)
+	}
+	if err := proxy.ApplyProfileWait([]byte("{")); err == nil || !strings.Contains(err.Error(), "capture profile refused") {
+		t.Fatalf("%v", err)
+	}
+	if post() != 200 || hits != 2 {
+		t.Fatalf("bad wait changed the mode, hits %d", hits)
+	}
+}

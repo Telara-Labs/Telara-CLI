@@ -89,6 +89,21 @@ func ParseProfile(raw []byte) (Profile, error) {
 	return profile, nil
 }
 
+// ApplyWaitProfile swaps in the profile from a receiver wait. An empty or null
+// body keeps the current profile. A malformed body also keeps it, and the error
+// says the profile was refused, so the caller does not apply a partial parse.
+func ApplyWaitProfile(current Profile, raw json.RawMessage) (Profile, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return current, nil
+	}
+	next, err := ParseProfile(trimmed)
+	if err != nil {
+		return current, fmt.Errorf("capture profile refused: %w", err)
+	}
+	return next, nil
+}
+
 func captureHost(pattern string) error {
 	if !captureHostPattern.MatchString(strings.ToLower(strings.TrimSpace(pattern))) || pattern != strings.ToLower(pattern) {
 		return fmt.Errorf("capture_profile host pattern %q is not a host or *.host", pattern)

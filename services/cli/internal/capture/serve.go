@@ -2,6 +2,7 @@ package capture
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -27,13 +28,14 @@ type Proxy struct {
 	BypassPath string
 	Upload     func([]BypassRecord) error
 
-	mu     sync.Mutex
-	queue  offlineQueue
-	clock  contactClock
-	timer  *time.Timer
-	gen    int
-	loaded bool
-	events []Event
+	mu        sync.Mutex
+	profileMu sync.RWMutex
+	queue     offlineQueue
+	clock     contactClock
+	timer     *time.Timer
+	gen       int
+	loaded    bool
+	events    []Event
 }
 
 // Events returns the metadata recorded so far. The events have no body.
@@ -147,8 +149,9 @@ func (p *Proxy) serveForward(w http.ResponseWriter, r *http.Request) {
 		reachable = false
 	}
 	if !reachable {
+		mode := p.profile().Mode(class)
 		p.mu.Lock()
-		decision := p.queue.decide(class, p.profile().Mode(class), false)
+		decision := p.queue.decide(class, mode, false)
 		p.mu.Unlock()
 		if decision.Bypass {
 			if err := p.rememberBypass(BypassRecord{Class: class, Dest: r.URL.Path, At: now, Bytes: r.ContentLength}); err != nil {
@@ -249,10 +252,26 @@ func (p *Proxy) flushBypasses() error {
 }
 
 func (p *Proxy) profile() Profile {
-	if p.Profile == nil {
+	p.profileMu.RLock()
+	fn := p.Profile
+	p.profileMu.RUnlock()
+	if fn == nil {
 		return DefaultProfile()
 	}
-	return p.Profile()
+	return fn()
+}
+
+// ApplyProfileWait installs the profile from a receiver wait. A refusal leaves
+// the profile that was already in use.
+func (p *Proxy) ApplyProfileWait(raw json.RawMessage) error {
+	next, err := ApplyWaitProfile(p.profile(), raw)
+	if err != nil {
+		return err
+	}
+	p.profileMu.Lock()
+	p.Profile = func() Profile { return next }
+	p.profileMu.Unlock()
+	return nil
 }
 
 func (p *Proxy) now() time.Time {

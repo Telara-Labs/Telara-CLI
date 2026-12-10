@@ -69,6 +69,34 @@ func TestReceiverActsOnFirstContactOnChangeAndOnTheFallback(t *testing.T) {
 	}
 }
 
+func TestReceiver_OnWaitSeesTheProfileOnEveryWait(t *testing.T) {
+	now := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
+	raw := []byte(`{"fail_mode":{"llm":"fail_closed","mcp":"fail_closed","other":"fail_closed"},"max_offline_seconds":600}`)
+	f := &fakeControl{steps: []step{
+		{wait: &api.ReceiverWait{Version: "v1", CaptureProfile: raw}},
+		{wait: &api.ReceiverWait{Version: "v1", CaptureProfile: raw}, advance: time.Minute},
+	}, now: &now}
+	var seen int
+	var acts int
+	r := &Receiver{
+		Control: f, InstallationKey: "dev", Retry: time.Millisecond, now: func() time.Time { return now },
+		OnWait: func(w *api.ReceiverWait) {
+			seen++
+			if string(w.CaptureProfile) != string(raw) {
+				t.Errorf("profile %s", w.CaptureProfile)
+			}
+		},
+		Act: func(context.Context) error { acts++; return nil },
+	}
+	err := r.Run(context.Background())
+	if !errors.Is(err, ErrNotBound) {
+		t.Fatal(err)
+	}
+	if seen != 2 || acts != 1 {
+		t.Fatalf("waits %d acts %d", seen, acts)
+	}
+}
+
 func TestReceiverStillChecksEveryFiveMinutesWhileTelaraIsUnreachable(t *testing.T) {
 	down := errors.New("connection refused")
 	acts, _, _ := run(t, []step{
