@@ -90,6 +90,7 @@ func TestCaptureInstallPointsClientsAndUninstallRestoresThem(t *testing.T) {
 		"fail closed at the proxy, observed bypass at the OS level",
 		"a raw git push that the proxy cannot see is not covered",
 		"a second user on this host that the proxy does not see is not covered",
+		"apps that ignore proxy settings are not covered",
 		"not covered, no documented base URL setting",
 		"base URL set",
 		"a failed peer lookup follows the fail closed mode",
