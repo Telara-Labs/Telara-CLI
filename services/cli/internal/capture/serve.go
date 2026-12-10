@@ -53,6 +53,7 @@ type Proxy struct {
 	IssuerKnown func(string) bool
 
 	mu              sync.Mutex
+	sessionKey      string
 	profileMu       sync.RWMutex
 	queue           offlineQueue
 	clock           contactClock
@@ -72,6 +73,21 @@ const (
 )
 
 // Events returns the metadata recorded so far. The events have no body.
+func (p *Proxy) presentedKey() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.sessionKey != "" {
+		return p.sessionKey
+	}
+	return p.MCPKey
+}
+
+func (p *Proxy) setSessionKey(key string) {
+	p.mu.Lock()
+	p.sessionKey = key
+	p.mu.Unlock()
+}
+
 func (p *Proxy) Events() []Event {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -418,7 +434,7 @@ func (p *Proxy) dialUpstream(ctx context.Context, host string, port int, resolve
 }
 
 func (p *Proxy) forward(now time.Time, base string, req *http.Request, dst http.ResponseWriter) (Event, error) {
-	return forwardWith(now, base, req, p.MCPKey, dst, p.upstreamClient())
+	return forwardWith(now, base, req, p.presentedKey(), dst, p.upstreamClient())
 }
 
 func (p *Proxy) upstreamClient() *http.Client {

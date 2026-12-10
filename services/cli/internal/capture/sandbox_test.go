@@ -2,6 +2,7 @@ package capture
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -199,8 +200,12 @@ func TestSandboxMode_NoReceiverNoPolling(t *testing.T) {
 	if err := os.WriteFile(token, []byte("platform-token"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	refused := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("a refused exchange must not be this server")
+	}))
+	refused.Close()
 	oidc := `{
-  "api_url": "https://api.telara.dev",
+  "api_url": "` + refused.URL + `",
   "listen": "127.0.0.1:18437",
   "credential": {"method": "oidc_workload", "token_file": "` + token + `"},
   "profile": {"fail_mode": {"llm": "fail_closed", "mcp": "fail_closed", "other": "fail_closed"}, "max_offline_seconds": 600}
@@ -213,7 +218,98 @@ func TestSandboxMode_NoReceiverNoPolling(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := RunSandbox(context.Background(), oidcCfg); err == nil || err.Error() != "sandbox session exchange is not configured" {
+	if err := RunSandbox(context.Background(), oidcCfg); err == nil || !strings.Contains(err.Error(), "sandbox session exchange:") {
 		t.Fatal(err)
 	}
+	if _, err := os.Stat(filepath.Join(home, ".telara", "capture", "state.json")); !os.IsNotExist(err) {
+		t.Fatal("a refused exchange wrote the laptop state file")
+	}
+}
+
+func TestExchangeWorkloadSession_PostsThePlatformTokenOnce(t *testing.T) {
+	var gotAuth, gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotPath = r.URL.Path
+		fmt.Fprintf(w, `{"session_token":"minted-session","expires_at":%d}`, time.Now().Add(time.Hour).Unix())
+	}))
+	defer srv.Close()
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("platform-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	grant, err := ExchangeWorkloadSession(context.Background(), srv.URL, token, sandboxExchangePost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotPath != "/v1/mcp/session" || gotAuth != "Bearer platform-token" {
+		t.Fatalf("path %s auth %s", gotPath, gotAuth)
+	}
+	if grant.Token != "minted-session" || grant.Token == "platform-token" {
+		t.Fatalf("grant %q", grant.Token)
+	}
+	home := t.TempDir()
+	cfg := sandboxOIDC(t, home, srv.URL, token)
+	proxy, timer, err := prepareSandbox(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	timer.Stop()
+	if proxy.presentedKey() != "minted-session" {
+		t.Fatalf("presented %q", proxy.presentedKey())
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if err := RunSandbox(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestExchangeWorkloadSession_RefusesWithoutASession(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		fmt.Fprint(w, `{"error":"invalid token"}`)
+	}))
+	defer srv.Close()
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("platform-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ExchangeWorkloadSession(context.Background(), srv.URL, token, sandboxExchangePost)
+	if err == nil || err.Error() != "sandbox session exchange refused (401)" || strings.Contains(err.Error(), "platform-token") {
+		t.Fatal(err)
+	}
+	empty := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"session_token":"","expires_at":1}`)
+	}))
+	defer empty.Close()
+	_, err = ExchangeWorkloadSession(context.Background(), empty.URL, token, sandboxExchangePost)
+	if err == nil || err.Error() != "sandbox session exchange returned no session" {
+		t.Fatal(err)
+	}
+}
+
+func sandboxOIDC(t *testing.T, home, apiURL, token string) SandboxConfig {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	ln.Close()
+	body := `{
+  "api_url": "` + apiURL + `",
+  "listen": "127.0.0.1:` + strconv.Itoa(port) + `",
+  "credential": {"method": "oidc_workload", "token_file": "` + token + `"},
+  "profile": {"fail_mode": {"llm": "fail_closed", "mcp": "fail_closed", "other": "fail_closed"}, "max_offline_seconds": 600}
+}`
+	path := filepath.Join(home, "oidc.json")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadSandboxConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
 }

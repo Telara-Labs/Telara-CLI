@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -181,17 +182,87 @@ func StartSession(exp time.Time, exchange func() error) (*time.Timer, error) {
 	return time.AfterFunc(wait, func() { _ = exchange() }), nil
 }
 
+// SessionGrant is the minted session. The platform token is not kept.
+type SessionGrant struct {
+	Token     string
+	ExpiresAt time.Time
+}
+
+// sandboxExchangePost is one bounded request.
+// poll-exception: (d) a bounded wait inside one exchange.
+var sandboxExchangePost = postSandboxExchange
+
+func postSandboxExchange(ctx context.Context, endpoint, bearer string) (int, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<16+1))
+	if err != nil {
+		return resp.StatusCode, nil, err
+	}
+	if len(body) > 1<<16 {
+		return resp.StatusCode, nil, fmt.Errorf("sandbox session exchange response is too large")
+	}
+	return resp.StatusCode, body, nil
+}
+
+// ExchangeWorkloadSession posts the platform token to /v1/mcp/session and
+// returns the minted session. The platform token is not returned and is not
+// put in an error.
+func ExchangeWorkloadSession(ctx context.Context, apiURL, tokenFile string, post func(context.Context, string, string) (int, []byte, error)) (SessionGrant, error) {
+	if strings.TrimSpace(apiURL) == "" || post == nil {
+		return SessionGrant{}, fmt.Errorf("sandbox session exchange is not configured")
+	}
+	raw, err := os.ReadFile(tokenFile)
+	if err != nil {
+		return SessionGrant{}, fmt.Errorf("credential token file cannot be read: %w", err)
+	}
+	platform := strings.TrimSpace(string(raw))
+	if platform == "" {
+		return SessionGrant{}, fmt.Errorf("credential token file is empty")
+	}
+	status, body, err := post(ctx, strings.TrimRight(apiURL, "/")+"/v1/mcp/session", platform)
+	if err != nil {
+		return SessionGrant{}, fmt.Errorf("sandbox session exchange: %w", err)
+	}
+	if status != http.StatusOK {
+		return SessionGrant{}, fmt.Errorf("sandbox session exchange refused (%d)", status)
+	}
+	var parsed struct {
+		SessionToken string `json:"session_token"`
+		ExpiresAt    int64  `json:"expires_at"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return SessionGrant{}, fmt.Errorf("sandbox session exchange response is not the documented JSON object")
+	}
+	if parsed.SessionToken == "" || strings.Contains(parsed.SessionToken, platform) {
+		return SessionGrant{}, fmt.Errorf("sandbox session exchange returned no session")
+	}
+	if parsed.ExpiresAt <= 0 {
+		return SessionGrant{}, fmt.Errorf("sandbox token expiry is empty")
+	}
+	return SessionGrant{Token: parsed.SessionToken, ExpiresAt: time.Unix(parsed.ExpiresAt, 0).UTC()}, nil
+}
+
 // RunSandbox listens with the profile from the file. It does not write the
 // laptop state file, does not register a device, and does not wait on the
 // receiver. A service key is read into the process and is not written to the
-// environment.
+// environment. An oidc workload exchanges once before it listens.
 func RunSandbox(ctx context.Context, cfg SandboxConfig) error {
-	if cfg.Credential.Method == "oidc_workload" {
-		return fmt.Errorf("sandbox session exchange is not configured")
-	}
-	proxy, err := sandboxProxy(cfg)
+	proxy, timer, err := prepareSandbox(ctx, cfg)
 	if err != nil {
 		return err
+	}
+	if timer != nil {
+		defer timer.Stop()
 	}
 	ln, err := listenCapture(cfg.ListenPort)
 	if err != nil {
@@ -199,6 +270,38 @@ func RunSandbox(ctx context.Context, cfg SandboxConfig) error {
 	}
 	defer ln.Close()
 	return proxy.Serve(ctx, ln)
+}
+
+func prepareSandbox(ctx context.Context, cfg SandboxConfig) (*Proxy, *time.Timer, error) {
+	proxy, err := sandboxProxy(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	if cfg.Credential.Method != "oidc_workload" {
+		return proxy, nil, nil
+	}
+	grant, err := ExchangeWorkloadSession(ctx, cfg.APIURL, cfg.Credential.TokenFile, sandboxExchangePost)
+	if err != nil {
+		return nil, nil, err
+	}
+	proxy.setSessionKey(grant.Token)
+	deadline, err := RefreshDeadline(grant.ExpiresAt)
+	if err != nil {
+		return nil, nil, err
+	}
+	wait := time.Until(deadline)
+	if wait <= 0 {
+		return nil, nil, fmt.Errorf("sandbox refresh deadline has passed")
+	}
+	// poll-exception: (e) the deadline is the token expiry, not a scan.
+	timer := time.AfterFunc(wait, func() {
+		next, err := ExchangeWorkloadSession(context.Background(), cfg.APIURL, cfg.Credential.TokenFile, sandboxExchangePost)
+		if err != nil {
+			return
+		}
+		proxy.setSessionKey(next.Token)
+	})
+	return proxy, timer, nil
 }
 
 func sandboxProxy(cfg SandboxConfig) (*Proxy, error) {
