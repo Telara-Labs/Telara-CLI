@@ -225,7 +225,7 @@ func captureStatusText() string {
 			}
 		}
 	}
-	lines = append(lines, "peer lookup is not set, so fail closed drops every connection")
+	lines = append(lines, "a failed peer lookup follows the fail closed mode")
 	lines = append(lines, capture.RawGitPushUncovered)
 	for _, w := range agent.AllWriters() {
 		lines = append(lines, agent.CaptureBaseURLLine(w))

@@ -38,8 +38,8 @@ func EnsurePort() (int, error) {
 	return port, nil
 }
 
-// Run listens on the recorded port until ctx is cancelled. Peer lookup is not
-// set, so the fail-closed profile drops every accepted connection.
+// Run listens on the recorded port until ctx is cancelled. The peer uid comes
+// from lsof and ps. A failed lookup is the existing fail-closed decision.
 func Run(ctx context.Context) error {
 	path, err := StatePath()
 	if err != nil {
@@ -60,5 +60,16 @@ func Run(ctx context.Context) error {
 		return err
 	}
 	defer ln.Close()
-	return (&Proxy{Profile: DefaultProfile}).Serve(ctx, ln)
+	proxy := &Proxy{
+		Profile:    DefaultProfile,
+		ServiceUID: os.Getuid(),
+		Peer: func(conn net.Conn) (int, error) {
+			port, err := peerPort(conn)
+			if err != nil {
+				return 0, err
+			}
+			return lookupPeerUID(ctx, port, os.Getpid(), runPeerCommand)
+		},
+	}
+	return proxy.Serve(ctx, ln)
 }

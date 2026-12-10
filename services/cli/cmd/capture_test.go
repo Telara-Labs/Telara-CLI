@@ -85,7 +85,7 @@ func TestCaptureInstallPointsClientsAndUninstallRestoresThem(t *testing.T) {
 		"a raw git push that the proxy cannot see is not covered",
 		"not covered, no documented base URL setting",
 		"base URL set",
-		"peer lookup is not set, so fail closed drops every connection",
+		"a failed peer lookup follows the fail closed mode",
 	} {
 		if !strings.Contains(status, want) {
 			t.Fatalf("status missing %q\n%s", want, status)
