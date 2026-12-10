@@ -89,6 +89,21 @@ type SkillsWriter interface {
 	SkillsDir(scope Scope) (string, error)
 }
 
+// RestoreToken is the previous config file. Restore writes these bytes back,
+// or removes the file when it did not exist.
+type RestoreToken struct {
+	Path     string
+	Existed  bool
+	Previous []byte
+}
+
+// LLMBaseURLWriter points a client's model traffic at the capture proxy.
+// A writer that does not implement it has no documented base URL setting.
+type LLMBaseURLWriter interface {
+	SetLLMBaseURL(scope Scope, url string) (RestoreToken, error)
+	RestoreLLMBaseURL(token RestoreToken) error
+}
+
 // AgentWriter reads and writes MCP server configuration for a specific agent tool.
 type AgentWriter interface {
 	// Name returns the canonical tool name (e.g. "claude-code", "cursor").
