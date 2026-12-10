@@ -157,22 +157,147 @@ func TestSandboxRefresh_DeadlineIsExpMinus60s(t *testing.T) {
 	}
 }
 
-func TestSandboxRefresh_RefusedExchangeExitsNotLoops(t *testing.T) {
+func TestSandboxRefresh_RearmsForTheNextExpiry(t *testing.T) {
+	proxy := &Proxy{MCPKey: "service-key"}
+	proxy.setSessionKey("first-session")
+	var failErr error
 	calls := 0
-	timer, err := StartSession(time.Now().Add(time.Hour), func() error {
-		calls++
-		return errSandboxRefused
-	})
-	if err == nil || err.Error() != "exchange refused" || timer != nil || calls != 1 {
-		t.Fatalf("calls %d timer %v err %v", calls, timer, err)
+	refresher := &sessionRefresher{
+		proxy:  proxy,
+		onFail: func(err error) { failErr = err },
+		exchange: func(context.Context) (SessionGrant, error) {
+			calls++
+			return SessionGrant{Token: "second-session", ExpiresAt: time.Now().Add(2 * time.Hour)}, nil
+		},
+	}
+	refresher.refresh()
+	if calls != 1 || failErr != nil {
+		t.Fatalf("calls %d fail %v", calls, failErr)
+	}
+	if proxy.presentedKey() != "second-session" {
+		t.Fatalf("presented %q", proxy.presentedKey())
+	}
+	refresher.mu.Lock()
+	timer := refresher.timer
+	refresher.mu.Unlock()
+	if timer == nil || !timer.Stop() {
+		t.Fatal("the refreshed session did not rearm a pending timer for its expiry")
+	}
+	refresher.stop()
+}
+
+func TestSandboxRefresh_FailureIsLoudAndClearsTheSession(t *testing.T) {
+	proxy := &Proxy{}
+	proxy.setSessionKey("expiring-session")
+	var failErr error
+	calls := 0
+	refresher := &sessionRefresher{
+		proxy:  proxy,
+		onFail: func(err error) { failErr = err },
+		exchange: func(context.Context) (SessionGrant, error) {
+			calls++
+			return SessionGrant{}, fmt.Errorf("sandbox session exchange refused (401)")
+		},
+	}
+	refresher.refresh()
+	if calls != 1 {
+		t.Fatalf("calls %d, want exactly one exchange, no retry loop", calls)
+	}
+	if failErr == nil || failErr.Error() != "sandbox session refresh failed: sandbox session exchange refused (401)" {
+		t.Fatalf("fail %v", failErr)
+	}
+	if proxy.presentedKey() != "" {
+		t.Fatalf("presented %q, want the expired session cleared", proxy.presentedKey())
+	}
+	refresher.mu.Lock()
+	timer := refresher.timer
+	refresher.mu.Unlock()
+	if timer != nil {
+		t.Fatal("a failed refresh armed a timer")
 	}
 }
 
-var errSandboxRefused = errString("exchange refused")
+func TestSandboxRefresh_PassedDeadlineIsLoud(t *testing.T) {
+	proxy := &Proxy{}
+	proxy.setSessionKey("first-session")
+	var failErr error
+	refresher := &sessionRefresher{
+		proxy:  proxy,
+		onFail: func(err error) { failErr = err },
+		exchange: func(context.Context) (SessionGrant, error) {
+			return SessionGrant{Token: "short-session", ExpiresAt: time.Now().Add(30 * time.Second)}, nil
+		},
+	}
+	refresher.refresh()
+	if failErr == nil || !strings.Contains(failErr.Error(), "sandbox refresh deadline has passed") {
+		t.Fatalf("fail %v", failErr)
+	}
+	if proxy.presentedKey() != "" {
+		t.Fatalf("presented %q, want cleared", proxy.presentedKey())
+	}
+}
 
-type errString string
+func TestRunSandbox_RefreshRefusalStopsServing(t *testing.T) {
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			fmt.Fprintf(w, `{"session_token":"first-session","expires_at":%d}`, time.Now().Add(61*time.Second).Unix())
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+		fmt.Fprint(w, `{"error":"revoked"}`)
+	}))
+	defer srv.Close()
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("platform-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := sandboxOIDC(t, t.TempDir(), srv.URL, token)
+	done := make(chan error, 1)
+	go func() { done <- RunSandbox(context.Background(), cfg) }()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "sandbox session refresh failed") || !strings.Contains(err.Error(), "refused (401)") {
+			t.Fatalf("RunSandbox err %v, want the loud refresh refusal", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("RunSandbox kept serving with an expired session after a refused refresh")
+	}
+	if calls != 2 {
+		t.Fatalf("exchange calls %d, want the initial exchange and one refresh", calls)
+	}
+}
 
-func (e errString) Error() string { return string(e) }
+func TestSandboxProxy_WiresResolverAndIdentify(t *testing.T) {
+	path := writeSandboxFixture(t, 0o600, "", "", "")
+	cfg, err := LoadSandboxConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy, err := sandboxProxy(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if proxy.Resolve == nil {
+		t.Fatal("the workload proxy has no resolver; DialTarget refuses every hostname")
+	}
+	if proxy.Identify == nil {
+		t.Fatal("the workload proxy has no peer identification")
+	}
+	previous := dnsLookupIP
+	dnsLookupIP = func(context.Context, string) ([]net.IP, error) {
+		return []net.IP{net.ParseIP("1.1.1.1")}, nil
+	}
+	defer func() { dnsLookupIP = previous }()
+	addr, err := DialTarget("api.example.com", 443, nil, proxy.Resolve)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if addr != "1.1.1.1:443" {
+		t.Fatalf("addr %s", addr)
+	}
+}
 
 func TestSandboxMode_NoReceiverNoPolling(t *testing.T) {
 	home := t.TempDir()
@@ -250,11 +375,11 @@ func TestExchangeWorkloadSession_PostsThePlatformTokenOnce(t *testing.T) {
 	}
 	home := t.TempDir()
 	cfg := sandboxOIDC(t, home, srv.URL, token)
-	proxy, timer, err := prepareSandbox(context.Background(), cfg)
+	proxy, refresher, err := prepareSandbox(context.Background(), cfg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	timer.Stop()
+	refresher.stop()
 	if proxy.presentedKey() != "minted-session" {
 		t.Fatalf("presented %q", proxy.presentedKey())
 	}
@@ -312,4 +437,131 @@ func sandboxOIDC(t *testing.T, home, apiURL, token string) SandboxConfig {
 		t.Fatal(err)
 	}
 	return cfg
+}
+
+// fakeProcTree builds a /proc fixture: pid 4242 is the agent whose socket
+// inode is 424242, pid 4241 is its parent, and pid 9999 (self) also holds a
+// descriptor for the same socket. The agent binary is a temp file, so the
+// path-hash identity is the hash of its bytes.
+func fakeProcTree(t *testing.T, extraPeer bool) string {
+	t.Helper()
+	root := t.TempDir()
+	binDir := t.TempDir()
+	agentBin := filepath.Join(binDir, "agent")
+	if err := os.WriteFile(agentBin, []byte("agent-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	shellBin := filepath.Join(binDir, "shell")
+	if err := os.WriteFile(shellBin, []byte("shell-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeProc := func(pid int, stat, exe, status string, fds map[string]string) {
+		dir := filepath.Join(root, strconv.Itoa(pid))
+		if err := os.MkdirAll(filepath.Join(dir, "fd"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "stat"), []byte(stat), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if exe != "" {
+			if err := os.Symlink(exe, filepath.Join(dir, "exe")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if status != "" {
+			if err := os.WriteFile(filepath.Join(dir, "status"), []byte(status), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for name, target := range fds {
+			if err := os.Symlink(target, filepath.Join(dir, "fd", name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	writeProc(4242, "4242 (agent) S 4241 4242", agentBin, "Name:\tagent\nUid:\t1000\t1000\t1000\t1000\n", map[string]string{"3": "socket:[424242]"})
+	writeProc(4241, "4241 (shell) S 1 4241", shellBin, "Name:\tshell\nUid:\t1000\t1000\t1000\t1000\n", nil)
+	writeProc(9999, "9999 (telara) S 1 9999", shellBin, "Name:\ttelara\nUid:\t1000\t1000\t1000\t1000\n", map[string]string{"3": "socket:[424242]"})
+	if extraPeer {
+		writeProc(4243, "4243 (other) S 1 4243", shellBin, "Name:\tother\nUid:\t1001\t1001\t1001\t1001\n", map[string]string{"3": "socket:[424242]"})
+	}
+	netDir := filepath.Join(root, "net")
+	if err := os.MkdirAll(netDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Local port 18437 (0x4805), remote port 43826 (0xAB32), state 01.
+	table := "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n" +
+		"   0: 0100007F:4805 0100007F:AB32 01 00000000:00000000 00:00000000 00000000  1000        0 424242 1 00000000 100 0 0 10 0\n" +
+		"   1: 0100007F:4805 0100007F:AB33 01 00000000:00000000 00:00000000 00000000  1000        0 424243 1 00000000 100 0 0 10 0\n" +
+		"   2: 0100007F:4805 0100007F:AB32 06 00000000:00000000 00:00000000 00000000  1000        0 424244 1 00000000 100 0 0 10 0\n"
+	if err := os.WriteFile(filepath.Join(netDir, "tcp"), []byte(table), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func TestLinuxPeer_IdentityFromProcFixture(t *testing.T) {
+	root := fakeProcTree(t, false)
+	pid, uid, err := linuxPeerPIDUID(root, 18437, 43826, 9999)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pid != 4242 || uid != 1000 {
+		t.Fatalf("pid %d uid %d", pid, uid)
+	}
+	self, parents, truncated, err := linuxIdentity(pid, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if self.ProcessIdentity != pathHashIdentity([]byte("agent-binary")) || self.Strength != "path_hash" {
+		t.Fatalf("self %+v", self)
+	}
+	if truncated || len(parents) != 1 || parents[0].ProcessIdentity != pathHashIdentity([]byte("shell-binary")) {
+		t.Fatalf("parents %+v truncated %v", parents, truncated)
+	}
+}
+
+func TestLinuxPeer_TwoOtherProcessesIsAnError(t *testing.T) {
+	root := fakeProcTree(t, true)
+	_, _, err := linuxPeerPIDUID(root, 18437, 43826, 9999)
+	if err == nil || !strings.Contains(err.Error(), "found 2 processes") {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestLinuxPeer_NoEstablishedSocketIsAnError(t *testing.T) {
+	root := fakeProcTree(t, false)
+	_, _, err := linuxPeerPIDUID(root, 18437, 40000, 9999)
+	if err == nil || err.Error() != "capture peer was not found" {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestParseProcUID(t *testing.T) {
+	uid, err := parseProcUID("Name:\tagent\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\n")
+	if err != nil || uid != 1000 {
+		t.Fatalf("uid %d err %v", uid, err)
+	}
+	if _, err := parseProcUID("Name:\tagent\n"); err == nil {
+		t.Fatal("a status with no Uid line was accepted")
+	}
+	if _, err := parseProcUID("Uid:\tnotanumber\n"); err == nil {
+		t.Fatal("a non-numeric uid was accepted")
+	}
+}
+
+func TestTCPInodes_RequiresEstablishedAndBothPorts(t *testing.T) {
+	text := "hdr\n" +
+		"   0: 0100007F:4805 0100007F:AB32 01 00000000:00000000 00:00000000 00000000  1000        0 424242 1 00000000 100 0 0 10 0\n" +
+		"   1: 0100007F:4805 0100007F:AB32 06 00000000:00000000 00:00000000 00000000  1000        0 424244 1 00000000 100 0 0 10 0\n"
+	inodes, err := tcpInodesForRemotePort(text, 18437, 43826)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inodes) != 1 || inodes[0] != "424242" {
+		t.Fatalf("inodes %v", inodes)
+	}
+	if _, err := tcpInodesForRemotePort("hdr\n   0: short\n", 18437, 43826); err == nil {
+		t.Fatal("a short socket line was accepted")
+	}
 }

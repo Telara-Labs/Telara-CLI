@@ -10,8 +10,11 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -161,25 +164,76 @@ func RefreshDeadline(exp time.Time) (time.Time, error) {
 	return exp.Add(-60 * time.Second), nil
 }
 
-// StartSession exchanges once. A refusal returns that error and arms no
-// refresh. A success arms one timer at the refresh deadline.
-// poll-exception: (e) the deadline is the token expiry, not a scan.
-func StartSession(exp time.Time, exchange func() error) (*time.Timer, error) {
-	if exchange == nil {
-		return nil, fmt.Errorf("sandbox session exchange is not configured")
+// sessionRefresher owns the workload session refresh deadlines. Each
+// successful exchange presents the new session and arms the next deadline
+// from the new expiry. A failed exchange is loud: it clears the presented
+// session and reports through onFail, which stops the proxy. It never
+// silently keeps serving with an expired session, and it never retries in
+// a tight loop. The previous StartSession helper could not do this because
+// its exchange returned no new expiry and had no failure channel, so it was
+// removed in favour of this refresher, which prepareSandbox uses.
+// poll-exception: (e) every deadline is a token expiry, not a scan.
+type sessionRefresher struct {
+	proxy    *Proxy
+	exchange func(context.Context) (SessionGrant, error)
+	onFail   func(error)
+
+	mu      sync.Mutex
+	timer   *time.Timer
+	stopped bool
+}
+
+func (r *sessionRefresher) stop() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.stopped = true
+	if r.timer != nil {
+		r.timer.Stop()
 	}
-	if err := exchange(); err != nil {
-		return nil, err
-	}
+}
+
+func (r *sessionRefresher) arm(exp time.Time) error {
 	deadline, err := RefreshDeadline(exp)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	wait := time.Until(deadline)
 	if wait <= 0 {
-		return nil, fmt.Errorf("sandbox refresh deadline has passed")
+		return fmt.Errorf("sandbox refresh deadline has passed")
 	}
-	return time.AfterFunc(wait, func() { _ = exchange() }), nil
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stopped {
+		return nil
+	}
+	// poll-exception: (e) the deadline is the token expiry, not a scan.
+	r.timer = time.AfterFunc(wait, r.refresh)
+	return nil
+}
+
+func (r *sessionRefresher) refresh() {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	grant, err := r.exchange(ctx)
+	cancel()
+	if err != nil {
+		r.fail(fmt.Errorf("sandbox session refresh failed: %w", err))
+		return
+	}
+	if r.proxy != nil {
+		r.proxy.setSessionKey(grant.Token)
+	}
+	if err := r.arm(grant.ExpiresAt); err != nil {
+		r.fail(fmt.Errorf("sandbox session refresh failed: %w", err))
+	}
+}
+
+func (r *sessionRefresher) fail(err error) {
+	if r.proxy != nil {
+		r.proxy.setSessionKey("")
+	}
+	if r.onFail != nil {
+		r.onFail(err)
+	}
 }
 
 // SessionGrant is the minted session. The platform token is not kept.
@@ -255,24 +309,44 @@ func ExchangeWorkloadSession(ctx context.Context, apiURL, tokenFile string, post
 // RunSandbox listens with the profile from the file. It does not write the
 // laptop state file, does not register a device, and does not wait on the
 // receiver. A service key is read into the process and is not written to the
-// environment. An oidc workload exchanges once before it listens.
+// environment. An oidc workload exchanges once before it listens, refreshes
+// at each expiry minus sixty seconds, and stops with the refresh error when
+// a refresh exchange is refused.
 func RunSandbox(ctx context.Context, cfg SandboxConfig) error {
-	proxy, timer, err := prepareSandbox(ctx, cfg)
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var failMu sync.Mutex
+	var failErr error
+	proxy, refresher, err := prepareSandbox(runCtx, cfg, func(refreshErr error) {
+		failMu.Lock()
+		if failErr == nil {
+			failErr = refreshErr
+		}
+		failMu.Unlock()
+		cancel()
+	})
 	if err != nil {
 		return err
 	}
-	if timer != nil {
-		defer timer.Stop()
+	if refresher != nil {
+		defer refresher.stop()
 	}
 	ln, err := listenCapture(cfg.ListenPort)
 	if err != nil {
 		return err
 	}
 	defer ln.Close()
-	return proxy.Serve(ctx, ln)
+	serveErr := proxy.Serve(runCtx, ln)
+	failMu.Lock()
+	refreshErr := failErr
+	failMu.Unlock()
+	if refreshErr != nil {
+		return refreshErr
+	}
+	return serveErr
 }
 
-func prepareSandbox(ctx context.Context, cfg SandboxConfig) (*Proxy, *time.Timer, error) {
+func prepareSandbox(ctx context.Context, cfg SandboxConfig, onFail func(error)) (*Proxy, *sessionRefresher, error) {
 	proxy, err := sandboxProxy(cfg)
 	if err != nil {
 		return nil, nil, err
@@ -285,23 +359,19 @@ func prepareSandbox(ctx context.Context, cfg SandboxConfig) (*Proxy, *time.Timer
 		return nil, nil, err
 	}
 	proxy.setSessionKey(grant.Token)
-	deadline, err := RefreshDeadline(grant.ExpiresAt)
-	if err != nil {
+	refresher := &sessionRefresher{
+		proxy:  proxy,
+		onFail: onFail,
+		exchange: func(exchangeCtx context.Context) (SessionGrant, error) {
+			return ExchangeWorkloadSession(exchangeCtx, cfg.APIURL, cfg.Credential.TokenFile, sandboxExchangePost)
+		},
+	}
+	if err := refresher.arm(grant.ExpiresAt); err != nil {
+		refresher.stop()
+		proxy.setSessionKey("")
 		return nil, nil, err
 	}
-	wait := time.Until(deadline)
-	if wait <= 0 {
-		return nil, nil, fmt.Errorf("sandbox refresh deadline has passed")
-	}
-	// poll-exception: (e) the deadline is the token expiry, not a scan.
-	timer := time.AfterFunc(wait, func() {
-		next, err := ExchangeWorkloadSession(context.Background(), cfg.APIURL, cfg.Credential.TokenFile, sandboxExchangePost)
-		if err != nil {
-			return
-		}
-		proxy.setSessionKey(next.Token)
-	})
-	return proxy, timer, nil
+	return proxy, refresher, nil
 }
 
 func sandboxProxy(cfg SandboxConfig) (*Proxy, error) {
@@ -310,7 +380,8 @@ func sandboxProxy(cfg SandboxConfig) (*Proxy, error) {
 		APIURL:     cfg.APIURL,
 		Profile:    func() Profile { return profile },
 		ServiceUID: os.Getuid(),
-		Identify:   identifyAccepted,
+		Identify:   platformIdentify,
+		Resolve:    resolveHost,
 	}
 	if cfg.Credential.Method != "service_key" {
 		return proxy, nil
@@ -325,4 +396,261 @@ func sandboxProxy(cfg SandboxConfig) (*Proxy, error) {
 	}
 	proxy.MCPKey = key
 	return proxy, nil
+}
+
+// dnsLookupIP is the workload resolver lookup. Tests replace it. Topic 11
+// carries the same lookup as defaultResolve in connect.go; this sandbox
+// copy keeps the workload proxy buildable on its own. Dedupe by binding
+// sandboxProxy to defaultResolve when that change lands.
+// poll-exception: (d) a bounded wait inside one CONNECT request.
+var dnsLookupIP = func(ctx context.Context, host string) ([]net.IP, error) {
+	return net.DefaultResolver.LookupIP(ctx, "ip", host)
+}
+
+// resolveHost resolves one CONNECT host once. DialTarget validates every
+// returned address and dials the resolved IP, never the hostname, so a
+// later dial cannot follow a different answer.
+// poll-exception: (d) a bounded wait inside one CONNECT request.
+func resolveHost(host string) ([]net.IP, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return dnsLookupIP(ctx, host)
+}
+
+// platformIdentify identifies an accepted peer with the tools the host
+// actually has — this binding is the single place Topic 11's shared helper
+// replaces both branches when it lands. macOS keeps the existing
+// lsof/ps/codesign path. Linux uses /proc and runs no external binary, so
+// it works in a workload container with no codesign and no lsof. Any other
+// platform is refused by name instead of failing inside a macOS-only tool.
+func platformIdentify(conn net.Conn) (int, recordedCaller, error) {
+	switch runtime.GOOS {
+	case "linux":
+		return identifyLinux(conn, "/proc")
+	case "darwin":
+		return identifyAccepted(conn)
+	default:
+		return 0, recordedCaller{}, fmt.Errorf("capture peer identification is not supported on %s", runtime.GOOS)
+	}
+}
+
+func identifyLinux(conn net.Conn, procRoot string) (int, recordedCaller, error) {
+	localPort, remotePort, err := connPorts(conn)
+	if err != nil {
+		return 0, recordedCaller{}, err
+	}
+	pid, uid, err := linuxPeerPIDUID(procRoot, localPort, remotePort, os.Getpid())
+	if err != nil {
+		return 0, recordedCaller{}, err
+	}
+	self, parents, truncated, err := linuxIdentity(pid, procRoot)
+	if err != nil {
+		return 0, recordedCaller{}, err
+	}
+	self.ChainTruncated = truncated
+	for _, parent := range parents {
+		self.ParentChain = append(self.ParentChain, parent.ProcessIdentity)
+	}
+	return uid, self, nil
+}
+
+func linuxIdentity(pid int, procRoot string) (recordedCaller, []recordedCaller, bool, error) {
+	got, err := attributeLinux(pid, procFSView{root: procRoot})
+	if err != nil {
+		return recordedCaller{}, nil, false, err
+	}
+	if got.Self.ProcessIdentity == "" {
+		return recordedCaller{}, nil, false, fmt.Errorf("capture peer identity is empty")
+	}
+	return got.Self, got.Parents, got.Truncated, nil
+}
+
+func connPorts(conn net.Conn) (int, int, error) {
+	local, ok := conn.LocalAddr().(*net.TCPAddr)
+	if !ok || local == nil || local.Port <= 0 || local.Port > 65535 {
+		return 0, 0, fmt.Errorf("capture peer is not a tcp address")
+	}
+	remotePort, err := peerPort(conn)
+	if err != nil {
+		return 0, 0, err
+	}
+	return local.Port, remotePort, nil
+}
+
+// procFSView reads one /proc tree. Tests point it at a fixture tree.
+type procFSView struct {
+	root string
+}
+
+func (v procFSView) exe(pid int) (string, error) {
+	path, err := os.Readlink(filepath.Join(v.root, strconv.Itoa(pid), "exe"))
+	if err != nil {
+		return "", fmt.Errorf("capture peer exe: %w", err)
+	}
+	if strings.HasSuffix(path, " (deleted)") {
+		return "", fmt.Errorf("capture peer exe %q is deleted", path)
+	}
+	return path, nil
+}
+
+func (v procFSView) stat(pid int) (string, error) {
+	body, err := os.ReadFile(filepath.Join(v.root, strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return "", fmt.Errorf("capture peer stat: %w", err)
+	}
+	return string(body), nil
+}
+
+func (v procFSView) contents(path string) ([]byte, error) {
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("capture peer exe contents: %w", err)
+	}
+	return body, nil
+}
+
+// linuxPeerPIDUID finds the one established connection to this listener
+// from the remote port, then the process that owns its socket. This
+// process is excluded. No process, or two different other processes, is an
+// error. A pid whose fd directory cannot be read is skipped; such a peer
+// cannot pass the same-uid admission check, so the lookup fails closed.
+func linuxPeerPIDUID(procRoot string, localPort, remotePort, selfPID int) (int, int, error) {
+	inodes := map[string]struct{}{}
+	for _, name := range []string{"tcp", "tcp6"} {
+		body, err := os.ReadFile(filepath.Join(procRoot, "net", name))
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return 0, 0, fmt.Errorf("capture peer lookup: %w", err)
+		}
+		found, err := tcpInodesForRemotePort(string(body), localPort, remotePort)
+		if err != nil {
+			return 0, 0, err
+		}
+		for _, inode := range found {
+			inodes[inode] = struct{}{}
+		}
+	}
+	if len(inodes) == 0 {
+		return 0, 0, fmt.Errorf("capture peer was not found")
+	}
+	pids, err := pidsOwningInodes(procRoot, inodes)
+	if err != nil {
+		return 0, 0, err
+	}
+	other, err := peerPID(pidsToRecords(pids), selfPID)
+	if err != nil {
+		return 0, 0, err
+	}
+	status, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(other), "status"))
+	if err != nil {
+		return 0, 0, fmt.Errorf("capture peer lookup: %w", err)
+	}
+	uid, err := parseProcUID(string(status))
+	if err != nil {
+		return 0, 0, err
+	}
+	return other, uid, nil
+}
+
+func pidsToRecords(pids []int) []lsofRecord {
+	recs := make([]lsofRecord, 0, len(pids))
+	for _, pid := range pids {
+		recs = append(recs, lsofRecord{pid: pid})
+	}
+	return recs
+}
+
+// tcpInodesForRemotePort reads /proc/net/tcp text. The state column must be
+// 01 (ESTABLISHED) and both ports must match. The inode is field 9.
+func tcpInodesForRemotePort(text string, localPort, remotePort int) ([]string, error) {
+	var inodes []string
+	for i, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || i == 0 {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 10 {
+			return nil, fmt.Errorf("capture peer socket table has a short line")
+		}
+		if fields[3] != "01" {
+			continue
+		}
+		local, err := hexPort(fields[1])
+		if err != nil || local != localPort {
+			continue
+		}
+		remote, err := hexPort(fields[2])
+		if err != nil || remote != remotePort {
+			continue
+		}
+		inodes = append(inodes, fields[9])
+	}
+	return inodes, nil
+}
+
+func hexPort(hostport string) (int, error) {
+	parts := strings.Split(hostport, ":")
+	if len(parts) != 2 {
+		return 0, fmt.Errorf("capture peer socket address %q is not a port", hostport)
+	}
+	port, err := strconv.ParseInt(parts[1], 16, 32)
+	if err != nil || port <= 0 || port > 65535 {
+		return 0, fmt.Errorf("capture peer socket port %q is not a port", parts[1])
+	}
+	return int(port), nil
+}
+
+func pidsOwningInodes(procRoot string, inodes map[string]struct{}) ([]int, error) {
+	entries, err := os.ReadDir(procRoot)
+	if err != nil {
+		return nil, fmt.Errorf("capture peer lookup: %w", err)
+	}
+	var pids []int
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil || pid <= 0 || !entry.IsDir() {
+			continue
+		}
+		fds, err := os.ReadDir(filepath.Join(procRoot, entry.Name(), "fd"))
+		if err != nil {
+			continue
+		}
+		matched := false
+		for _, fd := range fds {
+			target, err := os.Readlink(filepath.Join(procRoot, entry.Name(), "fd", fd.Name()))
+			if err != nil || !strings.HasPrefix(target, "socket:[") {
+				continue
+			}
+			if _, ok := inodes[strings.TrimSuffix(strings.TrimPrefix(target, "socket:["), "]")]; ok {
+				matched = true
+				break
+			}
+		}
+		if matched {
+			pids = append(pids, pid)
+		}
+	}
+	return pids, nil
+}
+
+// parseProcUID reads the real uid, the first field of the Uid line.
+func parseProcUID(status string) (int, error) {
+	for _, line := range strings.Split(status, "\n") {
+		if !strings.HasPrefix(line, "Uid:") {
+			continue
+		}
+		fields := strings.Fields(strings.TrimPrefix(line, "Uid:"))
+		if len(fields) == 0 {
+			return 0, fmt.Errorf("capture peer uid is empty")
+		}
+		uid, err := strconv.Atoi(fields[0])
+		if err != nil || uid < 0 {
+			return 0, fmt.Errorf("capture peer uid is not a number")
+		}
+		return uid, nil
+	}
+	return 0, fmt.Errorf("capture peer uid is missing")
 }
