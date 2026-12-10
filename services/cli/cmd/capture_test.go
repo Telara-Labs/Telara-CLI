@@ -369,6 +369,28 @@ func TestCaptureRunListensUntilCancelled(t *testing.T) {
 	}
 }
 
+func TestCaptureStatus_ShowsThePinAndAClosedClass(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, ".telara", "capture", "status.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte(`{"pinned_version":"9.9.9","closed":["llm"]}`)
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	status := captureStatusText()
+	for _, line := range []string{"pinned version 9.9.9", "llm is closed, bypass queue is full", capture.UpdatesSentence} {
+		if !strings.Contains(status, line) {
+			t.Fatalf("missing %q\n%s", line, status)
+		}
+	}
+	if strings.Contains(status, "refused") {
+		t.Fatalf("the pin was enforced\n%s", status)
+	}
+}
+
 func TestCaptureRunPassesTheWaitProfileToTheProxy(t *testing.T) {
 	previousRevoked, previousLoop, previousListen := captureRevoked, captureProfileLoop, captureListen
 	t.Cleanup(func() {

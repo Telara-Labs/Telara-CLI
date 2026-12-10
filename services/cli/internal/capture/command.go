@@ -82,11 +82,16 @@ func RunWithProfiles(ctx context.Context, updates <-chan ProfileUpdate) error {
 		return err
 	}
 	defer ln.Close()
+	statusPath, err := StatusPath()
+	if err != nil {
+		return err
+	}
 	proxy := &Proxy{
 		Profile:    DefaultProfile,
 		ServiceUID: os.Getuid(),
 		Identify:   identifyAccepted,
 		Log:        os.Stderr,
+		StatusPath: statusPath,
 	}
 	if updates != nil {
 		go applyProfileUpdates(ctx, proxy, updates)
@@ -106,6 +111,9 @@ func (c *profileCursor) accept(proxy *Proxy, update ProfileUpdate) bool {
 	if err := proxy.ApplyProfileWait(update.Raw); err != nil {
 		writeProfileRefusal(proxy.Log, err)
 		return false
+	}
+	if err := proxy.writePinnedVersion(proxy.profile().PinnedVersion); err != nil {
+		writeProfileRefusal(proxy.Log, err)
 	}
 	if update.Version != "" {
 		c.last = update.Version

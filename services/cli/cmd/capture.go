@@ -359,6 +359,18 @@ func captureStatusText() string {
 			}
 		}
 	}
+	statusPath, err := capture.StatusPath()
+	if err != nil {
+		lines = append(lines, err.Error())
+	} else {
+		snap, readErr := capture.ReadStatus(statusPath)
+		if readErr != nil && !os.IsNotExist(readErr) {
+			lines = append(lines, readErr.Error())
+			lines = append(lines, capture.UpdatesSentence)
+		} else {
+			lines = append(lines, capture.StatusSentences(snap)...)
+		}
+	}
 	lines = append(lines, "a failed peer lookup follows the fail closed mode")
 	lines = append(lines, capture.RawGitPushUncovered)
 	lines = append(lines, capture.OtherUserUncovered)

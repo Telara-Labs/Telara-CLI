@@ -53,6 +53,9 @@ type Proxy struct {
 	IssuerKnown func(string) bool
 	// Log receives a refused capture profile. Nil discards it.
 	Log io.Writer
+	// StatusPath is where status reads the pinned version and a class the
+	// bypass queue has closed. Empty does not write.
+	StatusPath string
 
 	mu              sync.Mutex
 	sessionKey      string
@@ -252,9 +255,7 @@ func (p *Proxy) serveForward(w http.ResponseWriter, r *http.Request) {
 	}
 	if !reachable {
 		mode := p.profile().Mode(class)
-		p.mu.Lock()
-		decision := p.queue.decide(class, mode, false)
-		p.mu.Unlock()
+		decision := p.decideOffline(class, mode)
 		if decision.Bypass {
 			if err := p.rememberBypass(BypassRecord{Class: class, Dest: r.URL.Path, At: now, Bytes: r.ContentLength}); err != nil {
 				http.Error(w, err.Error(), http.StatusServiceUnavailable)
