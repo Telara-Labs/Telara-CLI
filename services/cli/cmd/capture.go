@@ -1,0 +1,251 @@
+package cmd
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"syscall"
+	"time"
+
+	"github.com/spf13/cobra"
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/agent"
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/capture"
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/schedule"
+)
+
+var (
+	captureGOOS      = runtime.GOOS
+	captureNoService bool
+	installCapture   = schedule.InstallCapture
+	uninstallCapture = schedule.UninstallCapture
+)
+
+func init() {
+	captureInstallCmd.Flags().BoolVar(&captureNoService, "no-service", false, "point clients at the proxy without installing the background service")
+	captureCmd.AddCommand(captureInstallCmd, captureRunCmd, captureStatusCmd, captureUninstallCmd)
+	rootCmd.AddCommand(captureCmd)
+}
+
+var captureCmd = &cobra.Command{
+	Use:   "capture",
+	Short: "Point this device's model clients at the local capture proxy",
+}
+
+var captureInstallCmd = &cobra.Command{
+	Use:   "install",
+	Short: "Record a loopback port, point clients at it, and install the capture service",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return installCaptureCommand(captureNoService)
+	},
+}
+
+var captureRunCmd = &cobra.Command{
+	Use:   "run",
+	Short: "Listen on the recorded capture port",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return capture.Run(ctx)
+	},
+}
+
+var captureStatusCmd = &cobra.Command{
+	Use:   "status",
+	Short: "Show the capture unit, the port, and what is not covered",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		fmt.Print(captureStatusText())
+		return nil
+	},
+}
+
+var captureUninstallCmd = &cobra.Command{
+	Use:   "uninstall",
+	Short: "Restore client settings and remove the capture service",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return uninstallCaptureCommand()
+	},
+}
+
+func installCaptureCommand(noService bool) error {
+	if captureGOOS == "windows" {
+		return fmt.Errorf("capture is not supported on windows yet")
+	}
+	port, err := capture.EnsurePort()
+	if err != nil {
+		return err
+	}
+	if err := pointCaptureClients(port); err != nil {
+		return err
+	}
+	if noService {
+		return nil
+	}
+	st, err := installCapture()
+	if err != nil {
+		return err
+	}
+	fmt.Printf("capture service installed %s\n", st.Path)
+	return nil
+}
+
+type captureRestore struct {
+	Name  string             `json:"name"`
+	Token agent.RestoreToken `json:"token"`
+}
+
+func pointCaptureClients(port int) error {
+	url := fmt.Sprintf("http://127.0.0.1:%d", port)
+	path, err := captureRestorePath()
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(path); err == nil {
+		for _, w := range agent.AllWriters() {
+			setter, ok := w.(agent.LLMBaseURLWriter)
+			if !ok {
+				continue
+			}
+			if _, err := setter.SetLLMBaseURL(agent.ScopeGlobal, url); err != nil {
+				return err
+			}
+		}
+		return nil
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	var saved []captureRestore
+	for _, w := range agent.AllWriters() {
+		setter, ok := w.(agent.LLMBaseURLWriter)
+		if !ok {
+			continue
+		}
+		token, err := setter.SetLLMBaseURL(agent.ScopeGlobal, url)
+		if err != nil {
+			restoreCapture(saved)
+			return err
+		}
+		saved = append(saved, captureRestore{Name: w.Name(), Token: token})
+	}
+	body, err := json.Marshal(saved)
+	if err != nil {
+		restoreCapture(saved)
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		restoreCapture(saved)
+		return err
+	}
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		restoreCapture(saved)
+		return err
+	}
+	return nil
+}
+
+func uninstallCaptureCommand() error {
+	path, err := captureRestorePath()
+	if err != nil {
+		return err
+	}
+	body, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err == nil {
+		var saved []captureRestore
+		if err := json.Unmarshal(body, &saved); err != nil {
+			return fmt.Errorf("capture restore file is not valid JSON")
+		}
+		if err := restoreCapture(saved); err != nil {
+			return err
+		}
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	if err := uninstallCapture(); err != nil {
+		return err
+	}
+	fmt.Println("capture removed")
+	return nil
+}
+
+func restoreCapture(saved []captureRestore) error {
+	for _, item := range saved {
+		w := agent.WriterByName(item.Name)
+		setter, ok := w.(agent.LLMBaseURLWriter)
+		if !ok {
+			return fmt.Errorf("capture cannot restore %s", item.Name)
+		}
+		if err := setter.RestoreLLMBaseURL(item.Token); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func captureRestorePath() (string, error) {
+	state, err := capture.StatePath()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(filepath.Dir(state), "restore.json"), nil
+}
+
+func captureStatusText() string {
+	var lines []string
+	if captureGOOS == "windows" {
+		lines = append(lines, "capture is not supported on windows yet")
+	} else {
+		path, err := schedule.CaptureUnitPath()
+		if err != nil {
+			lines = append(lines, err.Error())
+		} else if _, err := os.Stat(path); err == nil {
+			lines = append(lines, "capture unit installed "+path)
+		} else {
+			lines = append(lines, "capture unit is not installed")
+		}
+	}
+	statePath, err := capture.StatePath()
+	if err != nil {
+		lines = append(lines, err.Error())
+	} else if body, err := os.ReadFile(statePath); err == nil {
+		var st capture.State
+		if json.Unmarshal(body, &st) == nil && st.Port > 0 {
+			lines = append(lines, fmt.Sprintf("port %d", st.Port))
+			if captureListening(st.Port) {
+				lines = append(lines, "running")
+			} else {
+				lines = append(lines, "not running")
+			}
+		}
+	}
+	lines = append(lines, "peer lookup is not set, so fail closed drops every connection")
+	lines = append(lines, capture.RawGitPushUncovered)
+	for _, w := range agent.AllWriters() {
+		lines = append(lines, agent.CaptureBaseURLLine(w))
+	}
+	return joinLines(lines)
+}
+
+func captureListening(port int) bool {
+	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 200*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	conn.Close()
+	return true
+}
+
+func joinLines(lines []string) string {
+	out := ""
+	for _, line := range lines {
+		out += line + "\n"
+	}
+	return out
+}

@@ -1,0 +1,164 @@
+package cmd
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/capture"
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/schedule"
+)
+
+func TestCaptureInstallPointsClientsAndUninstallRestoresThem(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	oldOS, oldInstall, oldUninstall := captureGOOS, installCapture, uninstallCapture
+	t.Cleanup(func() {
+		captureGOOS, installCapture, uninstallCapture = oldOS, oldInstall, oldUninstall
+	})
+	captureGOOS = "darwin"
+	var installed int
+	installCapture = func() (schedule.Status, error) {
+		installed++
+		path, err := schedule.CaptureUnitPath()
+		if err != nil {
+			return schedule.Status{}, err
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return schedule.Status{}, err
+		}
+		if err := os.WriteFile(path, []byte("unit"), 0o644); err != nil {
+			return schedule.Status{}, err
+		}
+		return schedule.Status{Installed: true, Path: path, Platform: "darwin"}, nil
+	}
+	uninstallCapture = func() error {
+		path, err := schedule.CaptureUnitPath()
+		if err != nil {
+			return err
+		}
+		err = os.Remove(path)
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	if err := installCaptureCommand(false); err != nil {
+		t.Fatal(err)
+	}
+	if installed != 1 {
+		t.Fatalf("service installs %d", installed)
+	}
+	claude, err := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	codex, err := os.ReadFile(filepath.Join(home, ".codex", "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := os.ReadFile(filepath.Join(home, ".telara", "capture", "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st capture.State
+	if err := json.Unmarshal(state, &st); err != nil || st.Port == 0 {
+		t.Fatal(err)
+	}
+	port := strconv.Itoa(st.Port)
+	if !strings.Contains(string(claude), "ANTHROPIC_BASE_URL") || !strings.Contains(string(claude), port) {
+		t.Fatalf("claude settings %s", claude)
+	}
+	if !strings.Contains(string(codex), "OPENAI_BASE_URL") || !strings.Contains(string(codex), port) {
+		t.Fatalf("codex config %s", codex)
+	}
+	status := captureStatusText()
+	for _, want := range []string{
+		"capture unit installed",
+		"not running",
+		"a raw git push that the proxy cannot see is not covered",
+		"not covered, no documented base URL setting",
+		"base URL set",
+		"peer lookup is not set, so fail closed drops every connection",
+	} {
+		if !strings.Contains(status, want) {
+			t.Fatalf("status missing %q\n%s", want, status)
+		}
+	}
+	if err := uninstallCaptureCommand(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".claude", "settings.json")); !os.IsNotExist(err) {
+		t.Fatalf("settings must be removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".codex", "config.toml")); !os.IsNotExist(err) {
+		t.Fatalf("codex config must be removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "Library", "LaunchAgents", schedule.CaptureLabel+".plist")); !os.IsNotExist(err) {
+		t.Fatal("unit must be removed")
+	}
+}
+
+func TestCaptureInstallOnWindowsWritesNothing(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	oldOS, oldInstall := captureGOOS, installCapture
+	t.Cleanup(func() { captureGOOS, installCapture = oldOS, oldInstall })
+	captureGOOS = "windows"
+	installCapture = func() (schedule.Status, error) {
+		t.Fatal("windows called the service installer")
+		return schedule.Status{}, nil
+	}
+	err := installCaptureCommand(false)
+	if err == nil || err.Error() != "capture is not supported on windows yet" {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".claude")); !os.IsNotExist(err) {
+		t.Fatal("windows wrote a client setting")
+	}
+	if !strings.Contains(captureStatusText(), "capture is not supported on windows yet") {
+		t.Fatal(captureStatusText())
+	}
+}
+
+func TestCaptureRunListensUntilCancelled(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	port, err := capture.EnsurePort()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- capture.Run(ctx) }()
+	deadline := time.Now().Add(2 * time.Second)
+	var dialErr error
+	for {
+		conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 50*time.Millisecond)
+		if err == nil {
+			conn.Close()
+			break
+		}
+		dialErr = err
+		if time.Now().After(deadline) {
+			t.Fatal(dialErr)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("capture run did not stop")
+	}
+}

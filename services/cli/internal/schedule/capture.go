@@ -115,6 +115,28 @@ WantedBy=default.target
 	return Status{Platform: goos}, fmt.Errorf("capture is not supported on %s yet", goos)
 }
 
+// CaptureUnitPath is the per-user unit file. It does not say the process is running.
+func CaptureUnitPath() (string, error) {
+	switch goos {
+	case "darwin":
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(home, "Library", "LaunchAgents", CaptureLabel+".plist"), nil
+	case "linux":
+		dir, err := systemdUserDir()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(dir, CaptureLabel+".service"), nil
+	case "windows":
+		return "", fmt.Errorf("capture is not supported on windows yet")
+	default:
+		return "", fmt.Errorf("capture is not supported on %s yet", goos)
+	}
+}
+
 // UninstallCapture removes the capture service. Absent is not an error.
 // The receiver unit is left in place.
 func UninstallCapture() error {
