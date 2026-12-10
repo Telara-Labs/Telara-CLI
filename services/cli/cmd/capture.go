@@ -229,6 +229,7 @@ func captureStatusText() string {
 	lines = append(lines, capture.RawGitPushUncovered)
 	for _, w := range agent.AllWriters() {
 		lines = append(lines, agent.CaptureBaseURLLine(w))
+		lines = append(lines, agent.CaptureProviderKeyLine(w))
 	}
 	return joinLines(lines)
 }
