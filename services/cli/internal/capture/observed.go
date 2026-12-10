@@ -1,0 +1,193 @@
+package capture
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"time"
+)
+
+// MaxPairsPerDay is the number of new host and process pairs one UTC day can
+// store. A further new pair is marked, not written, and the pairs already
+// stored stay.
+const MaxPairsPerDay = 5000
+
+// ErrOverflow is returned when a new pair arrives after the daily cap. The
+// caller reports the loss. The store is not cleared.
+var ErrOverflow = errors.New("observed pair cap reached")
+
+// Pair is one observed destination and the process that opened it. It has no
+// path, query, or body.
+type Pair struct {
+	Host            string
+	Port            int
+	ProcessIdentity string
+	Strength        string
+	ClientKind      string
+}
+
+// Observation is the counters for one pair.
+type Observation struct {
+	Pair
+	FirstSeen   time.Time
+	LastSeen    time.Time
+	Connections int
+	Bytes       int64
+	Blocked     int
+}
+
+// ObservedStore is ~/.telara/capture/observed.json, mode 0600. Tests pass a
+// temp path.
+type ObservedStore struct {
+	path         string
+	day          string
+	accepted     int
+	dropped      int
+	overflow     bool
+	observations map[string]Observation
+}
+
+type observedFile struct {
+	Day          string        `json:"day"`
+	Accepted     int           `json:"accepted"`
+	Dropped      int           `json:"dropped"`
+	Overflow     bool          `json:"overflow"`
+	Observations []Observation `json:"observations"`
+}
+
+// OpenObservedStore reads the file, or starts empty when it is absent.
+func OpenObservedStore(path string) (*ObservedStore, error) {
+	s := &ObservedStore{path: path, observations: map[string]Observation{}}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return s, nil
+		}
+		return nil, err
+	}
+	var file observedFile
+	if err := json.Unmarshal(body, &file); err != nil {
+		return nil, fmt.Errorf("capture observations are not valid JSON")
+	}
+	s.day = file.Day
+	s.accepted = file.Accepted
+	s.dropped = file.Dropped
+	s.overflow = file.Overflow
+	for _, obs := range file.Observations {
+		if stringsContainPath(obs.Host) {
+			return nil, fmt.Errorf("capture observation host %q contains a path", obs.Host)
+		}
+		s.observations[pairKey(obs.Pair)] = obs
+	}
+	return s, nil
+}
+
+// Record counts one connection. The first time a pair is stored, firstSight
+// is true. A new pair after the daily cap returns ErrOverflow and leaves the
+// stored pairs unchanged. A repeat of a stored pair still updates its counters.
+func (s *ObservedStore) Record(p Pair, bytes int64, blocked bool, now time.Time) (bool, error) {
+	if stringsContainPath(p.Host) {
+		return false, fmt.Errorf("capture observation host %q contains a path", p.Host)
+	}
+	if p.Host == "" || p.Port <= 0 || bytes < 0 {
+		return false, fmt.Errorf("capture observation is missing a host, a port, or has a negative byte count")
+	}
+	day := now.UTC().Format("2006-01-02")
+	if s.day != day {
+		s.day = day
+		s.accepted = 0
+		s.dropped = 0
+		s.overflow = false
+	}
+	key := pairKey(p)
+	if existing, ok := s.observations[key]; ok {
+		existing.LastSeen = now.UTC()
+		existing.Connections++
+		existing.Bytes += bytes
+		if blocked {
+			existing.Blocked++
+		}
+		s.observations[key] = existing
+		return false, s.save()
+	}
+	if s.accepted >= MaxPairsPerDay {
+		s.dropped++
+		s.overflow = true
+		if err := s.save(); err != nil {
+			return false, err
+		}
+		return false, ErrOverflow
+	}
+	s.observations[key] = Observation{
+		Pair:        p,
+		FirstSeen:   now.UTC(),
+		LastSeen:    now.UTC(),
+		Connections: 1,
+		Bytes:       bytes,
+		Blocked:     boolCount(blocked),
+	}
+	s.accepted++
+	return true, s.save()
+}
+
+// Snapshot returns the stored observations. Dropped is the number of new
+// pairs refused today. Overflow is true when that number is not zero.
+func (s *ObservedStore) Snapshot() (obs []Observation, dropped int, overflow bool) {
+	obs = make([]Observation, 0, len(s.observations))
+	for _, item := range s.observations {
+		obs = append(obs, item)
+	}
+	sort.Slice(obs, func(i, j int) bool {
+		if obs[i].Host != obs[j].Host {
+			return obs[i].Host < obs[j].Host
+		}
+		return obs[i].ProcessIdentity < obs[j].ProcessIdentity
+	})
+	return obs, s.dropped, s.overflow
+}
+
+func (s *ObservedStore) save() error {
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+		return err
+	}
+	obs, _, _ := s.Snapshot()
+	body, err := json.Marshal(observedFile{
+		Day: s.day, Accepted: s.accepted, Dropped: s.dropped, Overflow: s.overflow, Observations: obs,
+	})
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(s.path, body, 0o600); err != nil {
+		return err
+	}
+	return os.Chmod(s.path, 0o600)
+}
+
+func pairKey(p Pair) string {
+	return p.Host + "\n" + fmt.Sprint(p.Port) + "\n" + p.ProcessIdentity + "\n" + p.Strength + "\n" + p.ClientKind
+}
+
+func stringsContainPath(host string) bool {
+	return stringsIndexAny(host, "/?")
+}
+
+func stringsIndexAny(s, chars string) bool {
+	for _, r := range s {
+		for _, c := range chars {
+			if r == c {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func boolCount(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}

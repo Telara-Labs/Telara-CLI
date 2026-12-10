@@ -1,0 +1,99 @@
+package capture
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestObservedStore_FirstSightAndCounters(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "capture", "observed.json")
+	store, err := OpenObservedStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair := Pair{Host: "api.openai.com", Port: 443, ProcessIdentity: "sha256:abc", Strength: "path_hash", ClientKind: "claude-code"}
+	now := time.Date(2026, 12, 9, 22, 0, 0, 0, time.UTC)
+	first, err := store.Record(pair, 10, false, now)
+	if err != nil || !first {
+		t.Fatalf("first %v err %v", first, err)
+	}
+	again, err := store.Record(pair, 5, true, now.Add(time.Minute))
+	if err != nil || again {
+		t.Fatalf("again %v err %v", again, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %o", info.Mode().Perm())
+	}
+	reopened, err := OpenObservedStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	obs, dropped, overflow := reopened.Snapshot()
+	if len(obs) != 1 || obs[0].Connections != 2 || obs[0].Bytes != 15 || obs[0].Blocked != 1 || dropped != 0 || overflow {
+		t.Fatalf("%+v dropped %d overflow %v", obs, dropped, overflow)
+	}
+}
+
+func TestObservedStore_OverflowIsMarkedNotDropped(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "observed.json")
+	store, err := OpenObservedStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 9, 1, 0, 0, 0, time.UTC)
+	for i := 0; i < MaxPairsPerDay; i++ {
+		pair := Pair{Host: "api.openai.com", Port: 443, ProcessIdentity: string(rune('a'+i%26)) + string(rune('0'+i%10)) + itoaSmall(i)}
+		if _, err := store.Record(pair, 1, false, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	extra := Pair{Host: "api.anthropic.com", Port: 443, ProcessIdentity: "new"}
+	_, err = store.Record(extra, 1, false, now)
+	if !errors.Is(err, ErrOverflow) {
+		t.Fatalf("%v", err)
+	}
+	obs, dropped, overflow := store.Snapshot()
+	if len(obs) != MaxPairsPerDay || dropped != 1 || !overflow {
+		t.Fatalf("len %d dropped %d overflow %v", len(obs), dropped, overflow)
+	}
+	for _, item := range obs {
+		if item.Host == extra.Host {
+			t.Fatal("the refused pair was stored")
+		}
+	}
+	repeat := obs[0].Pair
+	if _, err := store.Record(repeat, 4, false, now); err != nil {
+		t.Fatal(err)
+	}
+	next := now.Add(24 * time.Hour)
+	fresh := Pair{Host: "api.anthropic.com", Port: 443, ProcessIdentity: "next-day"}
+	first, err := store.Record(fresh, 1, false, next)
+	if err != nil || !first {
+		t.Fatalf("next day first %v err %v", first, err)
+	}
+	obs, dropped, overflow = store.Snapshot()
+	if len(obs) != MaxPairsPerDay+1 || dropped != 0 || overflow {
+		t.Fatalf("next day len %d dropped %d overflow %v", len(obs), dropped, overflow)
+	}
+}
+
+func itoaSmall(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var buf [8]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(buf[i:])
+}
