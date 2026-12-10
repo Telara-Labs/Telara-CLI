@@ -706,6 +706,83 @@ func TestIntercepts_ProfileListOverridesTheTerminator(t *testing.T) {
 	}
 }
 
+func TestIntercepts_MetadataOnlyHostIsNotTerminated(t *testing.T) {
+	proxy := &Proxy{
+		Profile: func() Profile {
+			profile := DefaultProfile()
+			profile.MetadataOnlyHosts = []string{"slack.com", "*.googleapis.com"}
+			return profile
+		},
+		Intercept: &tlsterm.Terminator{
+			Hosts: func() map[string]struct{} {
+				return map[string]struct{}{"slack.com": {}, "generativelanguage.googleapis.com": {}, "api.anthropic.com": {}}
+			},
+		},
+	}
+	if proxy.intercepts("slack.com") || proxy.intercepts("generativelanguage.googleapis.com") {
+		t.Fatal("a metadata-only host was intercepted")
+	}
+	if !proxy.intercepts("api.anthropic.com") {
+		t.Fatal("a listed host was treated as metadata-only")
+	}
+}
+
+func TestServe_TrustCheckRefusesBeforeDial(t *testing.T) {
+	var dialed atomic.Int32
+	root := &x509.Certificate{SerialNumber: big.NewInt(0x111111)}
+	pinned := &x509.Certificate{SerialNumber: big.NewInt(0x3a91c2)}
+	proxy := &Proxy{
+		ServiceUID: 501,
+		Peer:       func(net.Conn) (int, error) { return 501, nil },
+		Profile: func() Profile {
+			profile := DefaultProfile()
+			profile.Intercept = []string{"api.anthropic.com"}
+			profile.TrustCheck = true
+			profile.CASerial = "3a91c2"
+			return profile
+		},
+		Resolve: func(string) ([]net.IP, error) { return []net.IP{net.ParseIP("1.1.1.1")}, nil },
+		Dial: func(context.Context, string, string) (net.Conn, error) {
+			dialed.Add(1)
+			return nil, io.EOF
+		},
+		Intercept: &tlsterm.Terminator{
+			Hosts: func() map[string]struct{} { return map[string]struct{}{"api.anthropic.com": {}} },
+			CA: func() (ca.Material, *x509.Certificate, crypto.Signer, error) {
+				return ca.Material{}, root, nil, nil
+			},
+			Process: func() string { return "sha256:curl" },
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ln, err := listenCapture(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go proxy.Serve(ctx, ln)
+	status, body := readConnect(t, ln.Addr().String(), "api.anthropic.com:443", "")
+	if status != 503 || body != "capture ca: trust store is not configured\n" || dialed.Load() != 0 {
+		t.Fatalf("status %d body %q dials %d", status, body, dialed.Load())
+	}
+	proxy.TrustRoots = func() ([]*x509.Certificate, error) { return []*x509.Certificate{root}, nil }
+	status, body = readConnect(t, ln.Addr().String(), "api.anthropic.com:443", "")
+	if status != 503 || body != "capture ca: root serial 3a91c2 is not in the trust store\n" || dialed.Load() != 0 {
+		t.Fatalf("status %d body %q dials %d", status, body, dialed.Load())
+	}
+	proxy.TrustRoots = func() ([]*x509.Certificate, error) { return []*x509.Certificate{root, pinned}, nil }
+	status, body = readConnect(t, ln.Addr().String(), "api.anthropic.com:443", "")
+	if status != 503 || body != "capture ca: issuing root serial does not match 3a91c2\n" || dialed.Load() != 0 {
+		t.Fatalf("status %d body %q dials %d", status, body, dialed.Load())
+	}
+	proxy.Intercept.CA = func() (ca.Material, *x509.Certificate, crypto.Signer, error) {
+		return ca.Material{}, pinned, nil, nil
+	}
+	if err := proxy.trustReady(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestServe_InterceptedConnectForwardsTheRequestAndDropsTheBody(t *testing.T) {
 	const prompt = "secret-prompt"
 	const answer = "model-answer"

@@ -3,6 +3,7 @@ package capture
 import (
 	"bufio"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/capture/ca"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/capture/tlsterm"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/discovery"
 )
@@ -41,6 +43,9 @@ type Proxy struct {
 	// Intercept terminates TLS for a CONNECT host on its list. A nil value
 	// leaves the tunnel untouched.
 	Intercept *tlsterm.Terminator
+	// TrustRoots is the device trust store. It is used when the profile asks
+	// for a trust check. The root is selected by ca_serial.
+	TrustRoots func() ([]*x509.Certificate, error)
 
 	mu              sync.Mutex
 	profileMu       sync.RWMutex
@@ -129,6 +134,12 @@ func (p *Proxy) serveConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if p.intercepts(host) {
+		if err := p.trustReady(); err != nil {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			p.addClassifyError(err.Error())
+			p.record(Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusServiceUnavailable})
+			return
+		}
 		p.serveIntercept(w, r, host, sight)
 		return
 	}
@@ -329,8 +340,12 @@ func (p *Proxy) intercepts(host string) bool {
 	if p.Intercept == nil {
 		return false
 	}
+	profile := p.profile()
+	if metadataHost(host, profile.MetadataOnlyHosts) {
+		return false
+	}
 	hosts := map[string]struct{}{}
-	for _, pattern := range p.profile().Intercept {
+	for _, pattern := range profile.Intercept {
 		hosts[strings.ToLower(strings.TrimSpace(pattern))] = struct{}{}
 	}
 	if len(hosts) == 0 {
@@ -340,6 +355,46 @@ func (p *Proxy) intercepts(host string) bool {
 		hosts = p.Intercept.Hosts()
 	}
 	return tlsterm.RefuseSNI(host, hosts) == nil
+}
+
+func metadataHost(host string, patterns []string) bool {
+	if len(patterns) == 0 {
+		return false
+	}
+	hosts := map[string]struct{}{}
+	for _, pattern := range patterns {
+		hosts[strings.ToLower(strings.TrimSpace(pattern))] = struct{}{}
+	}
+	return tlsterm.RefuseSNI(host, hosts) == nil
+}
+
+func (p *Proxy) trustReady() error {
+	profile := p.profile()
+	if !profile.TrustCheck {
+		return nil
+	}
+	if p.TrustRoots == nil {
+		return fmt.Errorf("capture ca: trust store is not configured")
+	}
+	roots, err := p.TrustRoots()
+	if err != nil {
+		return err
+	}
+	root, err := ca.SelectRoot(roots, profile.CASerial)
+	if err != nil {
+		return err
+	}
+	if p.Intercept == nil || p.Intercept.CA == nil {
+		return fmt.Errorf("capture ca: issuing CA is missing")
+	}
+	_, pinned, _, err := p.Intercept.CA()
+	if err != nil {
+		return err
+	}
+	if pinned == nil || pinned.SerialNumber == nil || root.SerialNumber == nil || pinned.SerialNumber.Cmp(root.SerialNumber) != 0 {
+		return fmt.Errorf("capture ca: issuing root serial does not match %s", profile.CASerial)
+	}
+	return nil
 }
 
 func (p *Proxy) handshakeTerminator() *tlsterm.Terminator {
