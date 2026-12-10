@@ -409,6 +409,15 @@ func (p *Proxy) intercepts(host string) bool {
 	if tlsterm.RefuseSNI(host, hosts) != nil {
 		return false
 	}
+	if p.Intercept != nil && p.Intercept.CA != nil {
+		material, _, _, err := p.Intercept.CA()
+		if err == nil {
+			allowed, perr := material.Permits(host)
+			if perr == nil && !allowed {
+				return false
+			}
+		}
+	}
 	return !p.heldForGateway(host)
 }
 

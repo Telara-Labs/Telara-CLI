@@ -11,6 +11,8 @@ import (
 	"math/big"
 	"strings"
 	"time"
+
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/capture/ca"
 )
 
 const (
@@ -85,23 +87,7 @@ func intercepts(sni string, hosts map[string]struct{}) bool {
 }
 
 func issuingPermits(cert *x509.Certificate, sni string) bool {
-	if !cert.PermittedDNSDomainsCritical {
-		return false
-	}
-	sni = strings.ToLower(sni)
-	for _, domain := range cert.PermittedDNSDomains {
-		domain = strings.ToLower(domain)
-		if domain == sni || strings.HasSuffix(sni, "."+domain) {
-			return true
-		}
-		if strings.HasPrefix(domain, "*.") {
-			suffix := strings.TrimPrefix(domain, "*.")
-			if sni == suffix || strings.HasSuffix(sni, "."+suffix) {
-				return true
-			}
-		}
-	}
-	return false
+	return ca.Permits(cert, sni)
 }
 
 func leafSerial() (*big.Int, error) {

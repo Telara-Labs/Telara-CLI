@@ -66,6 +66,41 @@ func parsePEM(raw []byte) (*x509.Certificate, error) {
 	return cert, nil
 }
 
+// Permits reports whether the issuing certificate's name constraint allows host.
+// A certificate that is not name constrained permits nothing.
+func Permits(cert *x509.Certificate, host string) bool {
+	if cert == nil || !cert.PermittedDNSDomainsCritical {
+		return false
+	}
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "" {
+		return false
+	}
+	for _, domain := range cert.PermittedDNSDomains {
+		domain = strings.ToLower(domain)
+		if domain == host || strings.HasSuffix(host, "."+domain) {
+			return true
+		}
+		if strings.HasPrefix(domain, "*.") {
+			suffix := strings.TrimPrefix(domain, "*.")
+			if host == suffix || strings.HasSuffix(host, "."+suffix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Permits reports whether this issuing material allows host. A certificate
+// that cannot be read is an error, not a permission.
+func (m Material) Permits(host string) (bool, error) {
+	cert, err := parsePEM(m.IssuingCertPEM)
+	if err != nil {
+		return false, err
+	}
+	return Permits(cert, host), nil
+}
+
 func profileAllows(host string, profile []string) bool {
 	host = strings.ToLower(host)
 	for _, pattern := range profile {
