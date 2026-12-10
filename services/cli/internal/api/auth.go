@@ -36,7 +36,7 @@ type MCPSession struct {
 }
 
 // ExchangeWorkloadToken posts the client's bearer (a workload JWT) to
-// /v1/mcp/session and returns the minted session (TENG-4313).
+// /v1/mcp/session and returns the minted session.
 func (c *Client) ExchangeWorkloadToken(ctx context.Context) (*MCPSession, error) {
 	var out MCPSession
 	if err := c.do(ctx, "POST", "/v1/mcp/session", nil, &out); err != nil {

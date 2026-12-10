@@ -17,7 +17,7 @@ import (
 )
 
 // telara mcp session exchanges a workload identity token for a short-lived
-// MCP session (TENG-4313, plan Step 11). The token never appears in argv and
+// MCP session. The token never appears in argv and
 // nothing is stored: it comes from the GitHub Actions runner, a file
 // (Kubernetes projected token, gcloud output), or stdin (GitLab CI).
 
