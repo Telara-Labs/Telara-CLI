@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -23,6 +24,33 @@ var (
 	captureNoService bool
 	installCapture   = schedule.InstallCapture
 	uninstallCapture = schedule.UninstallCapture
+	// captureEnroll registers this device before any local setting is written.
+	captureEnroll = func() error {
+		client, err := receiverClient(true)
+		if err != nil {
+			return err
+		}
+		if err := client.RegisterEstateReceiver(context.Background(), installationKey()); err != nil {
+			return fmt.Errorf("register the capture device: %w", err)
+		}
+		return nil
+	}
+	// captureRevoked asks whether the server still accepts this device. A
+	// revoked receiver is not bound, and the proxy must not keep listening.
+	captureRevoked = func(ctx context.Context) (bool, error) {
+		client, err := receiverClient(false)
+		if err != nil {
+			return false, err
+		}
+		_, err = client.WaitEstateReceiver(ctx, installationKey(), "capture-revoke-check")
+		if err == nil {
+			return false, nil
+		}
+		if strings.Contains(err.Error(), "not the registered receiver") {
+			return true, nil
+		}
+		return false, err
+	}
 )
 
 func init() {
@@ -50,7 +78,7 @@ var captureRunCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		return capture.Run(ctx)
+		return runCaptureCommand(ctx)
 	},
 }
 
@@ -71,9 +99,23 @@ var captureUninstallCmd = &cobra.Command{
 	},
 }
 
+func runCaptureCommand(ctx context.Context) error {
+	revoked, err := captureRevoked(ctx)
+	if err != nil {
+		return err
+	}
+	if revoked {
+		return fmt.Errorf("capture enrollment was revoked")
+	}
+	return capture.Run(ctx)
+}
+
 func installCaptureCommand(noService bool) error {
 	if captureGOOS == "windows" {
 		return fmt.Errorf("capture is not supported on windows yet")
+	}
+	if err := captureEnroll(); err != nil {
+		return err
 	}
 	port, err := capture.EnsurePort()
 	if err != nil {

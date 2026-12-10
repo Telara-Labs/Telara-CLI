@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -18,6 +19,9 @@ import (
 func TestCaptureInstallPointsClientsAndUninstallRestoresThem(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	previous := captureEnroll
+	captureEnroll = func() error { return nil }
+	t.Cleanup(func() { captureEnroll = previous })
 	oldOS, oldInstall, oldUninstall := captureGOOS, installCapture, uninstallCapture
 	t.Cleanup(func() {
 		captureGOOS, installCapture, uninstallCapture = oldOS, oldInstall, oldUninstall
@@ -104,6 +108,30 @@ func TestCaptureInstallPointsClientsAndUninstallRestoresThem(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, "Library", "LaunchAgents", schedule.CaptureLabel+".plist")); !os.IsNotExist(err) {
 		t.Fatal("unit must be removed")
+	}
+}
+
+func TestCaptureInstallRefusesWhenEnrollmentFails(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	previousEnroll, previousRevoked := captureEnroll, captureRevoked
+	captureEnroll = func() error { return fmt.Errorf("register the capture device: not logged in") }
+	captureRevoked = func(context.Context) (bool, error) { return true, nil }
+	t.Cleanup(func() {
+		captureEnroll = previousEnroll
+		captureRevoked = previousRevoked
+	})
+	if err := installCaptureCommand(false); err == nil || err.Error() != "register the capture device: not logged in" {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".claude")); !os.IsNotExist(err) {
+		t.Fatal("a refused enrollment wrote a client setting")
+	}
+	if _, err := os.Stat(filepath.Join(home, ".telara", "capture", "state.json")); !os.IsNotExist(err) {
+		t.Fatal("a refused enrollment wrote the capture state")
+	}
+	if err := runCaptureCommand(context.Background()); err == nil || err.Error() != "capture enrollment was revoked" {
+		t.Fatal(err)
 	}
 }
 
