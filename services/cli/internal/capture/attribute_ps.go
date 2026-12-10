@@ -101,6 +101,9 @@ func attributeProcess(start int, read func(int) (int, string, error), sign func(
 	self.ProcessKind = signed.ProcessKind
 	self.ProcessIdentity = signed.ProcessIdentity
 	self.ChainTruncated = truncated
+	for _, parent := range parents {
+		self.ParentChain = append(self.ParentChain, parent.ProcessIdentity)
+	}
 	return self, parents, truncated, nil
 }
 

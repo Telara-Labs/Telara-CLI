@@ -141,21 +141,21 @@ func (p *Proxy) serveConnect(w http.ResponseWriter, r *http.Request) {
 		} else {
 			http.Error(w, err.Error(), http.StatusForbidden)
 		}
-		p.record(Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusForbidden})
+		p.recordFrom(r.Context(), Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusForbidden})
 		return
 	}
 	sight, sightErr := p.prepareSight(r.Context(), host, port)
 	if sightErr != nil {
 		http.Error(w, sightErr.Error(), http.StatusServiceUnavailable)
 		p.addClassifyError(sightErr.Error())
-		p.record(Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusServiceUnavailable})
+		p.recordFrom(r.Context(), Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusServiceUnavailable})
 		return
 	}
 	if p.intercepts(host) {
 		if err := p.trustReady(); err != nil {
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 			p.addClassifyError(err.Error())
-			p.record(Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusServiceUnavailable})
+			p.recordFrom(r.Context(), Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusServiceUnavailable})
 			return
 		}
 		p.serveIntercept(w, r, host, sight)
@@ -167,7 +167,7 @@ func (p *Proxy) serveConnect(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadGateway)
 			_, _ = io.WriteString(w, upstreamUntrustedBody)
-			p.record(Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusBadGateway, InspectedBy: host})
+			p.recordFrom(r.Context(), Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusBadGateway, InspectedBy: host})
 			return
 		}
 		http.Error(w, err.Error(), http.StatusBadGateway)
@@ -207,7 +207,7 @@ func (p *Proxy) serveConnect(w http.ResponseWriter, r *http.Request) {
 	if row, ok := p.inspection(host); ok {
 		event.InspectedBy = row.Issuer
 	}
-	p.record(event)
+	p.recordFrom(r.Context(), event)
 }
 
 func (p *Proxy) serveForward(w http.ResponseWriter, r *http.Request) {
@@ -243,7 +243,7 @@ func (p *Proxy) serveForward(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = io.WriteString(w, `{"error":{"code":"telara_unreachable"}}`)
-			p.record(Event{Time: now, Class: class, Dest: r.URL.Path, Status: http.StatusServiceUnavailable})
+			p.recordFrom(r.Context(), Event{Time: now, Class: class, Dest: r.URL.Path, Status: http.StatusServiceUnavailable})
 			return
 		}
 	}
@@ -254,7 +254,7 @@ func (p *Proxy) serveForward(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadGateway)
 			_, _ = io.WriteString(w, upstreamUntrustedBody)
-			p.record(Event{Time: now, Class: class, Dest: r.URL.Path, Status: http.StatusBadGateway, InspectedBy: issuerFrom(err)})
+			p.recordFrom(r.Context(), Event{Time: now, Class: class, Dest: r.URL.Path, Status: http.StatusBadGateway, InspectedBy: issuerFrom(err)})
 			return
 		}
 		if !noted.wrote {
@@ -264,7 +264,7 @@ func (p *Proxy) serveForward(w http.ResponseWriter, r *http.Request) {
 	}
 	p.noteContact(now)
 	_ = p.flushBypasses()
-	p.record(event)
+	p.recordFrom(r.Context(), event)
 }
 
 func (p *Proxy) contactOffline(now time.Time) bool {
@@ -544,19 +544,19 @@ func (p *Proxy) serveIntercept(w http.ResponseWriter, r *http.Request, host stri
 	plain, sni, err := p.handshakeTerminator().Handshake(r.Context(), client)
 	if err != nil {
 		p.addClassifyError(err.Error())
-		p.record(Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusBadGateway})
+		p.recordFrom(r.Context(), Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusBadGateway})
 		return
 	}
 	defer plain.Close()
 	if !strings.EqualFold(sni, host) {
 		p.addClassifyError(fmt.Sprintf("tlsterm: sni %s does not match connect host %s", sni, host))
-		p.record(Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusBadGateway})
+		p.recordFrom(r.Context(), Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusBadGateway})
 		return
 	}
 	req, err := http.ReadRequest(bufio.NewReader(plain))
 	if err != nil {
 		p.addClassifyError(err.Error())
-		p.record(Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusBadGateway})
+		p.recordFrom(r.Context(), Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusBadGateway})
 		return
 	}
 	dst := &connResponse{conn: plain, header: make(http.Header)}
@@ -564,18 +564,18 @@ func (p *Proxy) serveIntercept(w http.ResponseWriter, r *http.Request, host stri
 	if err != nil {
 		if !dst.wrote && untrusted(err) {
 			_, _ = fmt.Fprintf(plain, "HTTP/1.1 502 Bad Gateway\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(upstreamUntrustedBody), upstreamUntrustedBody)
-			p.record(Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusBadGateway})
+			p.recordFrom(r.Context(), Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusBadGateway})
 			return
 		}
 		if !dst.wrote {
 			_, _ = fmt.Fprintf(plain, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: %d\r\n\r\n%s", len(err.Error()), err.Error())
 		}
 		p.addClassifyError(err.Error())
-		p.record(Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusBadGateway})
+		p.recordFrom(r.Context(), Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusBadGateway})
 		return
 	}
 	p.finishSight(sight, event.Bytes, false)
-	p.record(event)
+	p.recordFrom(r.Context(), event)
 }
 
 type connResponse struct {
@@ -612,6 +612,17 @@ func (p *Proxy) record(event Event) {
 	p.mu.Lock()
 	p.events = append(p.events, event)
 	p.mu.Unlock()
+}
+
+// recordFrom keeps the accepted process and its parent chain on the event.
+// The chain is paths and identities. It is not part of the observation pair.
+func (p *Proxy) recordFrom(ctx context.Context, event Event) {
+	if event.Caller.ProcessIdentity == "" && len(event.Caller.ParentChain) == 0 {
+		if caller, ok := ctx.Value(attrKey{}).(recordedCaller); ok {
+			event.Caller = caller
+		}
+	}
+	p.record(event)
 }
 
 // prepareSight classifies a CONNECT host. An empty known list means this

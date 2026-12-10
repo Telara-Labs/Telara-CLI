@@ -33,6 +33,9 @@ func TestPSParent_WalksToInitAndSignsTheLeaf(t *testing.T) {
 	if len(parents) != 1 || parents[0].ProcessIdentity != "/sbin/launchd" {
 		t.Fatalf("%+v", parents)
 	}
+	if len(self.ParentChain) != 1 || self.ParentChain[0] != "/sbin/launchd" {
+		t.Fatalf("parent chain %+v", self.ParentChain)
+	}
 }
 
 func TestPSParent_TruncatesAt16AndRefusesACycle(t *testing.T) {
@@ -46,8 +49,11 @@ func TestPSParent_TruncatesAt16AndRefusesACycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !truncated || len(parents) != 16 || self.ProcessIdentity != "sha256:abc" || self.ProcessKind != "unsigned" {
+	if !truncated || len(parents) != 16 || len(self.ParentChain) != 16 || self.ProcessIdentity != "sha256:abc" || self.ProcessKind != "unsigned" {
 		t.Fatalf("self %+v parents %d truncated %v", self, len(parents), truncated)
+	}
+	if self.ParentChain[15] == "" || strings.Contains(self.ProcessIdentity, "/bin/proc") {
+		t.Fatal("the leaf identity must stay the hash")
 	}
 	cycle := func(pid int) (int, string, error) {
 		if pid == 7 {
@@ -79,6 +85,7 @@ func TestPrepareSight_UsesTheConnectionIdentity(t *testing.T) {
 		ProcessIdentity: "TEAM123:com.anthropic.claude",
 		Strength:        "signed",
 		ClientKind:      "claude-code",
+		ParentChain:     []string{"/sbin/launchd"},
 	})
 	sight, err := proxy.prepareSight(ctx, "api.openai.com", 443)
 	if err != nil {
@@ -86,5 +93,14 @@ func TestPrepareSight_UsesTheConnectionIdentity(t *testing.T) {
 	}
 	if sight.Pair.ProcessIdentity != "TEAM123:com.anthropic.claude" || sight.Pair.Strength != "signed" || sight.Pair.ClientKind != "claude-code" {
 		t.Fatalf("%+v", sight.Pair)
+	}
+	proxy.recordFrom(ctx, Event{Dest: "api.openai.com", Status: 200})
+	events := proxy.Events()
+	if len(events) != 1 || len(events[0].Caller.ParentChain) != 1 || events[0].Caller.ParentChain[0] != "/sbin/launchd" {
+		t.Fatalf("%+v", events)
+	}
+	key := pairKey(sight.Pair)
+	if strings.Contains(key, "launchd") {
+		t.Fatal(key)
 	}
 }

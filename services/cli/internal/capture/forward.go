@@ -41,5 +41,6 @@ type recordedCaller struct {
 	Strength        string
 	ProcessKind     string
 	ProcessIdentity string
+	ParentChain     []string
 	ChainTruncated  bool
 }
