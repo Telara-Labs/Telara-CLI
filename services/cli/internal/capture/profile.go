@@ -89,6 +89,33 @@ func ParseProfile(raw []byte) (Profile, error) {
 	return profile, nil
 }
 
+// BlockDestination adds one host to blocked_destinations and validates the
+// result with ParseProfile. A host that is already listed is unchanged. A
+// refused host leaves the profile as it was. The settings PUT is not this
+// function.
+func BlockDestination(profile Profile, host string) (Profile, error) {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "" {
+		return profile, fmt.Errorf("capture_profile host pattern %q is not a host or *.host", host)
+	}
+	for _, existing := range profile.BlockedDestinations {
+		if existing == host {
+			return profile, nil
+		}
+	}
+	next := profile
+	next.BlockedDestinations = append(append([]string{}, profile.BlockedDestinations...), host)
+	raw, err := json.Marshal(next)
+	if err != nil {
+		return profile, err
+	}
+	parsed, err := ParseProfile(raw)
+	if err != nil {
+		return profile, err
+	}
+	return parsed, nil
+}
+
 // ApplyWaitProfile swaps in the profile from a receiver wait. An empty or null
 // body keeps the current profile. A malformed body also keeps it, and the error
 // says the profile was refused, so the caller does not apply a partial parse.

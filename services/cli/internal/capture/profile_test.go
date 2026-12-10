@@ -3,7 +3,10 @@ package capture
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"net"
+	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -55,5 +58,38 @@ func TestApplyWaitProfile_KeepsTheCurrentProfileWhenTheWaitIsBad(t *testing.T) {
 	same, err := ApplyWaitProfile(next, []byte("null"))
 	if err != nil || same.Mode("llm") != FailOpen {
 		t.Fatalf("%+v %v", same, err)
+	}
+}
+
+func TestBlockDestination_RefusesABadHostAndConnectEnforcesTheList(t *testing.T) {
+	blocked, err := BlockDestination(DefaultProfile(), "API.Moonshot.CN")
+	if err != nil || len(blocked.BlockedDestinations) != 1 || blocked.BlockedDestinations[0] != "api.moonshot.cn" {
+		t.Fatalf("%+v %v", blocked.BlockedDestinations, err)
+	}
+	again, err := BlockDestination(blocked, "api.moonshot.cn")
+	if err != nil || len(again.BlockedDestinations) != 1 {
+		t.Fatalf("duplicate %+v %v", again.BlockedDestinations, err)
+	}
+	kept, err := BlockDestination(blocked, "*.telara.dev")
+	if err == nil || !strings.Contains(err.Error(), "is a Telara host") || len(kept.BlockedDestinations) != 1 {
+		t.Fatalf("%+v %v", kept.BlockedDestinations, err)
+	}
+	if _, err := BlockDestination(blocked, "api.moonshot.cn/v1"); err == nil || !strings.Contains(err.Error(), "is not a host") {
+		t.Fatalf("%v", err)
+	}
+	full := DefaultProfile()
+	full.BlockedDestinations = make([]string, 2048)
+	for i := range full.BlockedDestinations {
+		full.BlockedDestinations[i] = "h" + strconv.Itoa(i) + ".example.com"
+	}
+	if _, err := BlockDestination(full, "one-more.example.com"); err == nil || !strings.Contains(err.Error(), "more than 2048") {
+		t.Fatalf("%v", err)
+	}
+	rec := httptest.NewRecorder()
+	if _, err := WriteConnect(rec, "api.moonshot.cn", 443, blocked.BlockedDestinations, func(string) ([]net.IP, error) {
+		t.Fatal("a blocked host was resolved")
+		return nil, nil
+	}); err == nil || rec.Code != 403 || rec.Body.String() != `{"error":{"code":"destination_blocked"}}` {
+		t.Fatalf("status %d body %s err %v", rec.Code, rec.Body.String(), err)
 	}
 }
