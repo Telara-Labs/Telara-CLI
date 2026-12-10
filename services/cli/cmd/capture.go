@@ -20,10 +20,12 @@ import (
 )
 
 var (
-	captureGOOS      = runtime.GOOS
-	captureNoService bool
-	installCapture   = schedule.InstallCapture
-	uninstallCapture = schedule.UninstallCapture
+	captureGOOS           = runtime.GOOS
+	captureNoService      bool
+	captureConfigFile     string
+	captureNonInteractive bool
+	installCapture        = schedule.InstallCapture
+	uninstallCapture      = schedule.UninstallCapture
 	// captureEnroll registers this device before any local setting is written.
 	captureEnroll = func() error {
 		client, err := receiverClient(true)
@@ -55,6 +57,8 @@ var (
 
 func init() {
 	captureInstallCmd.Flags().BoolVar(&captureNoService, "no-service", false, "point clients at the proxy without installing the background service")
+	captureRunCmd.Flags().StringVar(&captureConfigFile, "config-file", "", "read the workload proxy configuration from this file")
+	captureRunCmd.Flags().BoolVar(&captureNonInteractive, "non-interactive", false, "refuse any prompt")
 	captureCmd.AddCommand(captureInstallCmd, captureRunCmd, captureStatusCmd, captureUninstallCmd)
 	rootCmd.AddCommand(captureCmd)
 }
@@ -100,6 +104,13 @@ var captureUninstallCmd = &cobra.Command{
 }
 
 func runCaptureCommand(ctx context.Context) error {
+	if captureConfigFile != "" {
+		cfg, err := capture.LoadSandboxConfig(captureConfigFile)
+		if err != nil {
+			return err
+		}
+		return capture.RunSandbox(ctx, cfg)
+	}
 	revoked, err := captureRevoked(ctx)
 	if err != nil {
 		return err
@@ -108,6 +119,13 @@ func runCaptureCommand(ctx context.Context) error {
 		return fmt.Errorf("capture enrollment was revoked")
 	}
 	return capture.Run(ctx)
+}
+
+func capturePrompt(why string) error {
+	if captureNonInteractive {
+		return fmt.Errorf("capture cannot prompt: %s", why)
+	}
+	return fmt.Errorf("capture prompt is not available: %s", why)
 }
 
 func installCaptureCommand(noService bool) error {

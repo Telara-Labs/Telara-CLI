@@ -135,6 +135,140 @@ func TestCaptureInstallRefusesWhenEnrollmentFails(t *testing.T) {
 	}
 }
 
+func TestCaptureUninstallRestoresBytesAndAFailedUndoKeepsTheUnit(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	previous := captureEnroll
+	captureEnroll = func() error { return nil }
+	oldOS, oldInstall, oldUninstall := captureGOOS, installCapture, uninstallCapture
+	t.Cleanup(func() {
+		captureEnroll = previous
+		captureGOOS, installCapture, uninstallCapture = oldOS, oldInstall, oldUninstall
+	})
+	captureGOOS = "darwin"
+	var removed int
+	installCapture = func() (schedule.Status, error) {
+		path, err := schedule.CaptureUnitPath()
+		if err != nil {
+			return schedule.Status{}, err
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return schedule.Status{}, err
+		}
+		if err := os.WriteFile(path, []byte("unit"), 0o644); err != nil {
+			return schedule.Status{}, err
+		}
+		return schedule.Status{Installed: true, Path: path, Platform: "darwin"}, nil
+	}
+	uninstallCapture = func() error {
+		removed++
+		path, err := schedule.CaptureUnitPath()
+		if err != nil {
+			return err
+		}
+		return os.Remove(path)
+	}
+	claudePath := filepath.Join(home, ".claude", "settings.json")
+	codexPath := filepath.Join(home, ".codex", "config.toml")
+	claudeBefore := []byte("{\n  \"theme\": \"dark\",\n  \"env\": {\"OTHER\": \"stay\", \"ANTHROPIC_BASE_URL\": \"https://kept.example\"}\n}\n")
+	codexBefore := []byte("other = \"stay\"\nOPENAI_BASE_URL = \"https://kept.example\"\n")
+	if err := os.MkdirAll(filepath.Dir(claudePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(codexPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(claudePath, claudeBefore, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(codexPath, codexBefore, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := installCaptureCommand(false); err != nil {
+		t.Fatal(err)
+	}
+	if err := uninstallCaptureCommand(); err != nil {
+		t.Fatal(err)
+	}
+	claudeAfter, err := os.ReadFile(claudePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codexAfter, err := os.ReadFile(codexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(claudeAfter) != string(claudeBefore) || string(codexAfter) != string(codexBefore) {
+		t.Fatalf("restore changed bytes\nclaude %q\ncodex %q", claudeAfter, codexAfter)
+	}
+	if removed != 1 {
+		t.Fatalf("unit removals %d", removed)
+	}
+
+	if err := installCaptureCommand(false); err != nil {
+		t.Fatal(err)
+	}
+	restorePath := filepath.Join(home, ".telara", "capture", "restore.json")
+	if err := os.WriteFile(restorePath, []byte(`[{"name":"not-a-client","token":{"Path":"/tmp/absent","Existed":false}}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = uninstallCaptureCommand()
+	if err == nil || err.Error() != "capture cannot restore not-a-client" {
+		t.Fatal(err)
+	}
+	if removed != 1 {
+		t.Fatal("a failed undo removed the unit")
+	}
+	if _, err := os.Stat(filepath.Join(home, "Library", "LaunchAgents", schedule.CaptureLabel+".plist")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(restorePath); err != nil {
+		t.Fatal("a failed undo deleted the restore file")
+	}
+}
+
+func TestCaptureRunSandboxDoesNotPollAndCannotPrompt(t *testing.T) {
+	previousRevoked, previousConfig, previousPrompt := captureRevoked, captureConfigFile, captureNonInteractive
+	t.Cleanup(func() {
+		captureRevoked, captureConfigFile, captureNonInteractive = previousRevoked, previousConfig, previousPrompt
+	})
+	captureRevoked = func(context.Context) (bool, error) {
+		t.Fatal("sandbox mode polled the receiver")
+		return false, nil
+	}
+	dir := t.TempDir()
+	key := filepath.Join(dir, "key")
+	if err := os.WriteFile(key, []byte("secret-key-value"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	ln.Close()
+	body := `{
+  "api_url": "https://api.telara.dev",
+  "listen": "127.0.0.1:` + strconv.Itoa(port) + `",
+  "credential": {"method": "service_key", "key_file": "` + key + `"},
+  "profile": {"fail_mode": {"llm": "fail_closed", "mcp": "fail_closed", "other": "fail_closed"}, "max_offline_seconds": 600}
+}`
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	captureConfigFile = path
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := runCaptureCommand(ctx); err != nil {
+		t.Fatal(err)
+	}
+	captureNonInteractive = true
+	if err := capturePrompt("login"); err == nil || err.Error() != "capture cannot prompt: login" {
+		t.Fatal(err)
+	}
+}
+
 func TestCaptureInstallOnWindowsWritesNothing(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
