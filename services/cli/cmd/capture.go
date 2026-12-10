@@ -222,6 +222,8 @@ func captureStatusText() string {
 				lines = append(lines, "running")
 			} else {
 				lines = append(lines, "not running")
+				alert, sentence := capture.AbsenceAlert(time.Time{}, time.Now())
+				lines = append(lines, alert, sentence)
 			}
 		}
 	}

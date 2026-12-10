@@ -82,6 +82,8 @@ func TestCaptureInstallPointsClientsAndUninstallRestoresThem(t *testing.T) {
 	for _, want := range []string{
 		"capture unit installed",
 		"not running",
+		"capture_silent",
+		"fail closed at the proxy, observed bypass at the OS level",
 		"a raw git push that the proxy cannot see is not covered",
 		"not covered, no documented base URL setting",
 		"base URL set",
@@ -151,6 +153,10 @@ func TestCaptureRunListensUntilCancelled(t *testing.T) {
 			t.Fatal(dialErr)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+	running := captureStatusText()
+	if !strings.Contains(running, "\nrunning\n") || strings.Contains(running, "capture_silent") {
+		t.Fatalf("a running proxy raised an alert\n%s", running)
 	}
 	cancel()
 	select {
