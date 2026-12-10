@@ -141,6 +141,10 @@ type ResourceAssertion struct {
 	ObservedBytes           int64  `json:"observedBytes,omitempty"`
 	ObservedPort            int    `json:"observedPort,omitempty"`
 	ObservedVia             string `json:"observedVia,omitempty"`
+	// ObservedParentChain is a JSON array of parent paths, nearest first.
+	// It is not a header and it is not sent to a model provider.
+	ObservedParentChain    string `json:"observedParentChain,omitempty"`
+	ObservedChainTruncated bool   `json:"observedChainTruncated,omitempty"`
 }
 
 // DiscoveryReport is the unit the collector submits. It is idempotent on

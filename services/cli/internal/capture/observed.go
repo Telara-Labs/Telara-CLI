@@ -30,6 +30,10 @@ type Pair struct {
 	ClientKind      string
 	// Class is llm, mcp, or ai. It is not part of the pair identity.
 	Class string `json:"class,omitempty"`
+	// ParentChain is the parents of the leaf, nearest first. It is not part
+	// of the pair identity, so two chains for one process stay one count.
+	ParentChain    []string `json:"parent_chain,omitempty"`
+	ChainTruncated bool     `json:"chain_truncated,omitempty"`
 }
 
 // Observation is the counters for one pair.
@@ -109,6 +113,7 @@ func (s *ObservedStore) Record(p Pair, bytes int64, blocked bool, now time.Time)
 		s.dropped = 0
 		s.overflow = false
 	}
+	p.ParentChain, p.ChainTruncated = capParentChain(p.ParentChain, p.ChainTruncated)
 	key := pairKey(p)
 	if existing, ok := s.observations[key]; ok {
 		existing.LastSeen = now.UTC()
@@ -116,6 +121,10 @@ func (s *ObservedStore) Record(p Pair, bytes int64, blocked bool, now time.Time)
 		existing.Bytes += bytes
 		if existing.Class == "" {
 			existing.Class = p.Class
+		}
+		if len(p.ParentChain) > 0 {
+			existing.ParentChain = p.ParentChain
+			existing.ChainTruncated = p.ChainTruncated
 		}
 		if blocked {
 			existing.Blocked++
@@ -195,6 +204,18 @@ func (s *ObservedStore) save() error {
 
 func pairKey(p Pair) string {
 	return p.Host + "\n" + fmt.Sprint(p.Port) + "\n" + p.ProcessIdentity + "\n" + p.Strength + "\n" + p.ClientKind
+}
+
+// capParentChain keeps the nearest 16 parents. A longer chain is truncated.
+func capParentChain(chain []string, truncated bool) ([]string, bool) {
+	if len(chain) > 16 {
+		chain = chain[:16]
+		truncated = true
+	}
+	if len(chain) == 0 {
+		return nil, truncated
+	}
+	return append([]string(nil), chain...), truncated
 }
 
 func stringsContainPath(host string) bool {

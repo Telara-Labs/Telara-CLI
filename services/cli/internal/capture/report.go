@@ -3,6 +3,7 @@ package capture
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"time"
@@ -112,5 +113,18 @@ func assertionFor(scope string, item Observation) (discovery.ResourceAssertion, 
 		ObservedBytes:           item.Bytes,
 		ObservedPort:            item.Port,
 		ObservedVia:             "connect",
+		ObservedParentChain:     parentChainText(item.ParentChain),
+		ObservedChainTruncated:  item.ChainTruncated,
 	}, true
+}
+
+func parentChainText(chain []string) string {
+	if len(chain) == 0 {
+		return ""
+	}
+	body, err := json.Marshal(chain)
+	if err != nil {
+		return ""
+	}
+	return string(body)
 }

@@ -651,7 +651,13 @@ func (p *Proxy) prepareSight(ctx context.Context, host string, port int) (SightR
 	if err != nil {
 		return SightResult{}, err
 	}
-	return SightResult{Sight: SightKnown, Pair: Pair{Host: host, Port: port, ProcessIdentity: id, Strength: strength, ClientKind: kind}}, nil
+	pair := Pair{Host: host, Port: port, ProcessIdentity: id, Strength: strength, ClientKind: kind}
+	if ctx != nil {
+		if caller, ok := ctx.Value(attrKey{}).(recordedCaller); ok {
+			pair.ParentChain, pair.ChainTruncated = capParentChain(caller.ParentChain, caller.ChainTruncated)
+		}
+	}
+	return SightResult{Sight: SightKnown, Pair: pair}, nil
 }
 
 func (p *Proxy) processIdentity(ctx context.Context) (string, string, string, error) {

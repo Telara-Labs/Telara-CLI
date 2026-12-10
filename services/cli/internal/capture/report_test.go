@@ -12,7 +12,7 @@ import (
 func TestBuildReports_ScopeAlwaysPartial(t *testing.T) {
 	collector := discovery.CollectorIdentity{InstallationKey: "device-1", CollectorKind: "capture_proxy"}
 	obs := []Observation{{
-		Pair:        Pair{Host: "api.openai.com", Port: 443, ProcessIdentity: "sha256:abc", Class: "llm"},
+		Pair:        Pair{Host: "api.openai.com", Port: 443, ProcessIdentity: "sha256:abc", Class: "llm", ParentChain: []string{"/sbin/launchd"}},
 		FirstSeen:   time.Date(2026, 12, 9, 1, 0, 0, 0, time.UTC),
 		LastSeen:    time.Date(2026, 12, 9, 2, 0, 0, 0, time.UTC),
 		Connections: 2,
@@ -35,6 +35,9 @@ func TestBuildReports_ScopeAlwaysPartial(t *testing.T) {
 	got := reports[0].ResourceAssertions[0]
 	if got.ResourceKind != discovery.ResourceKindModel || got.EndpointHost != "api.openai.com" || got.ObservedVia != "connect" || len(got.SourceAssertionID) != len("capture/v1:")+16 {
 		t.Fatalf("%+v", got)
+	}
+	if got.ObservedParentChain != `["/sbin/launchd"]` || got.ObservedChainTruncated {
+		t.Fatalf("chain %s truncated %v", got.ObservedParentChain, got.ObservedChainTruncated)
 	}
 }
 

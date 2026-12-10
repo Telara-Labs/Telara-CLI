@@ -91,7 +91,7 @@ func TestPrepareSight_UsesTheConnectionIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sight.Pair.ProcessIdentity != "TEAM123:com.anthropic.claude" || sight.Pair.Strength != "signed" || sight.Pair.ClientKind != "claude-code" {
+	if sight.Pair.ProcessIdentity != "TEAM123:com.anthropic.claude" || sight.Pair.Strength != "signed" || sight.Pair.ClientKind != "claude-code" || len(sight.Pair.ParentChain) != 1 || sight.Pair.ParentChain[0] != "/sbin/launchd" {
 		t.Fatalf("%+v", sight.Pair)
 	}
 	proxy.recordFrom(ctx, Event{Dest: "api.openai.com", Status: 200})

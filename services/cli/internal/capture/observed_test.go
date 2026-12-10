@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -81,6 +82,35 @@ func TestObservedStore_OverflowIsMarkedNotDropped(t *testing.T) {
 	obs, dropped, overflow = store.Snapshot()
 	if len(obs) != MaxPairsPerDay+1 || dropped != 0 || overflow {
 		t.Fatalf("next day len %d dropped %d overflow %v", len(obs), dropped, overflow)
+	}
+}
+
+func TestObservedStore_ParentChainDoesNotSplitTheCount(t *testing.T) {
+	store, err := OpenObservedStore(filepath.Join(t.TempDir(), "observed.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	long := make([]string, 17)
+	for i := range long {
+		long[i] = "/bin/parent"
+	}
+	pair := Pair{Host: "api.openai.com", Port: 443, ProcessIdentity: "sha256:abc", ParentChain: long}
+	if _, err := store.Record(pair, 1, false, now); err != nil {
+		t.Fatal(err)
+	}
+	obs, _, _ := store.Snapshot()
+	if len(obs) != 1 || len(obs[0].ParentChain) != 16 || !obs[0].ChainTruncated || obs[0].ParentChain[15] != "/bin/parent" {
+		t.Fatalf("capped %+v", obs)
+	}
+	again := pair
+	again.ParentChain = nil
+	if first, err := store.Record(again, 1, false, now); err != nil || first {
+		t.Fatalf("first %v err %v", first, err)
+	}
+	obs, _, _ = store.Snapshot()
+	if len(obs) != 1 || obs[0].Connections != 2 || len(obs[0].ParentChain) != 16 || strings.Contains(pairKey(obs[0].Pair), "/bin/parent") {
+		t.Fatalf("%+v key %s", obs, pairKey(obs[0].Pair))
 	}
 }
 
