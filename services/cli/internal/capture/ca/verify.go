@@ -91,6 +91,16 @@ func Permits(cert *x509.Certificate, host string) bool {
 	return false
 }
 
+// Expired reports whether the issuing certificate's not_after has passed.
+// A certificate that cannot be read is not treated as expired.
+func (m Material) Expired(now time.Time) bool {
+	cert, err := parsePEM(m.IssuingCertPEM)
+	if err != nil || cert.NotAfter.IsZero() {
+		return false
+	}
+	return !now.Before(cert.NotAfter)
+}
+
 // Permits reports whether this issuing material allows host. A certificate
 // that cannot be read is an error, not a permission.
 func (m Material) Permits(host string) (bool, error) {
