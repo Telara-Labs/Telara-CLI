@@ -1,6 +1,9 @@
 package cmd
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -79,5 +82,34 @@ func TestCaptureSeal_WritesTheHandleAndRefusesASubscriptionOrARealKey(t *testing
 	}
 	if _, err := os.Stat(filepath.Join(home, ".claude", "settings.json")); !os.IsNotExist(err) {
 		t.Fatal("a bad handle was written")
+	}
+}
+
+func TestPostSealGrant_PostsTheRequestAndRefusesAnEmptyURL(t *testing.T) {
+	if _, err := postSealGrant("", sealGrantRequest{}); err == nil || err.Error() != "capture seal grant is not configured" {
+		t.Fatal(err)
+	}
+	var got string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/cli/sealed-grants" || r.Method != http.MethodPost {
+			t.Fatalf("%s %s", r.Method, r.URL.Path)
+		}
+		body, _ := io.ReadAll(r.Body)
+		got = string(body)
+		if strings.Contains(got, "sk-") {
+			t.Fatal(got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"handle":"tsl_` + strings.Repeat("A", 22) + strings.Repeat("B", 32) + `"}`))
+	}))
+	defer server.Close()
+	handle, err := postSealGrant(server.URL, sealGrantRequest{
+		Credential: "reg_3f1c", Hosts: []string{"api.anthropic.com"}, Models: []string{"claude-*"}, TTLSeconds: 60,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(handle, "tsl_") || !strings.Contains(got, `"ttl_seconds":60`) || !strings.Contains(got, `"credential":"reg_3f1c"`) {
+		t.Fatalf("handle %s body %s", handle, got)
 	}
 }

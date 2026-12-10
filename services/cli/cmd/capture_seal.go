@@ -1,8 +1,12 @@
 package cmd
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/agent"
@@ -15,13 +19,17 @@ type sealGrantRequest struct {
 	Hosts      []string
 	Models     []string
 	TTL        string
+	TTLSeconds int
 	Client     string
 }
 
-// requestSealGrant asks the gateway for a handle. The default is not a grant.
-var requestSealGrant = func(sealGrantRequest) (string, error) {
-	return "", fmt.Errorf("capture seal grant is not configured")
+// requestSealGrant asks the gateway for a handle. An empty API URL is not a grant.
+var requestSealGrant = func(req sealGrantRequest) (string, error) {
+	return postSealGrant(sealAPIURL, req)
 }
+
+// sealAPIURL is the gateway base. Empty means the command cannot ask for a grant.
+var sealAPIURL string
 
 var (
 	sealCredential string
@@ -72,11 +80,19 @@ func sealCapture(clientName, credential string, hosts, models []string, ttl stri
 	if exists && !strings.HasPrefix(current, "tsl_") {
 		return "", fmt.Errorf("%s already has a provider key and was not changed", writer.Name())
 	}
+	seconds := 0
+	if strings.TrimSpace(ttl) != "" {
+		seconds, err = sealTTLSeconds(ttl)
+		if err != nil {
+			return "", err
+		}
+	}
 	handle, err := requestSealGrant(sealGrantRequest{
 		Credential: credential,
 		Hosts:      hosts,
 		Models:     models,
 		TTL:        ttl,
+		TTLSeconds: seconds,
 		Client:     writer.Name(),
 	})
 	if err != nil {
@@ -89,6 +105,52 @@ func sealCapture(clientName, credential string, hosts, models []string, ttl stri
 		return "", err
 	}
 	return handle, nil
+}
+
+func sealTTLSeconds(ttl string) (int, error) {
+	parsed, err := time.ParseDuration(ttl)
+	if err != nil {
+		return 0, fmt.Errorf("capture seal ttl must be 60 to 7776000")
+	}
+	seconds := int(parsed.Seconds())
+	if seconds < 60 || seconds > 7776000 {
+		return 0, fmt.Errorf("capture seal ttl must be 60 to 7776000")
+	}
+	return seconds, nil
+}
+
+func postSealGrant(apiURL string, req sealGrantRequest) (string, error) {
+	if strings.TrimSpace(apiURL) == "" {
+		return "", fmt.Errorf("capture seal grant is not configured")
+	}
+	body, err := json.Marshal(map[string]any{
+		"credential":  req.Credential,
+		"hosts":       req.Hosts,
+		"models":      req.Models,
+		"ttl_seconds": req.TTLSeconds,
+	})
+	if err != nil {
+		return "", err
+	}
+	resp, err := http.Post(strings.TrimRight(apiURL, "/")+"/v1/cli/sealed-grants", "application/json", bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	var payload struct {
+		Handle string `json:"handle"`
+		Error  string `json:"error"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return "", fmt.Errorf("capture seal response is not valid JSON")
+	}
+	if resp.StatusCode != http.StatusOK {
+		if payload.Error == "" {
+			return "", fmt.Errorf("capture seal grant was refused")
+		}
+		return "", fmt.Errorf("%s", payload.Error)
+	}
+	return payload.Handle, nil
 }
 
 func sealHandleShape(handle string) bool {
