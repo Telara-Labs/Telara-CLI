@@ -58,6 +58,12 @@ const (
 	// in plain text on this device (TENG-3921, credential strips). Its
 	// serverName is the OAuth client id; the value itself is never reported.
 	ResourceKindCredentialBinding = "AI_ESTATE_RESOURCE_KIND_CREDENTIAL_BINDING"
+	// ResourceKindModel is an AI host seen through the capture proxy. It is
+	// not an MCP server.
+	ResourceKindModel = "AI_ESTATE_RESOURCE_KIND_MODEL"
+	// ResourceKindMCPServerDeployment is an MCP host seen through the capture
+	// proxy.
+	ResourceKindMCPServerDeployment = "AI_ESTATE_RESOURCE_KIND_MCP_SERVER_DEPLOYMENT"
 )
 
 // CollectorIdentity describes the reporting collector. The gateway overrides
@@ -124,6 +130,17 @@ type ResourceAssertion struct {
 	// here) or "quarantined" (a scan took it out and keeps it locally).
 	OAuthClientID   string `json:"oauthClientId,omitempty"`
 	CredentialState string `json:"credentialState,omitempty"`
+	// Observed fields are set only for capture-proxy traffic. There is no
+	// path, query, prompt, or body field.
+	ObservedProcessIdentity string `json:"observedProcessIdentity,omitempty"`
+	ObservedProcessStrength string `json:"observedProcessStrength,omitempty"`
+	ObservedClientKind      string `json:"observedClientKind,omitempty"`
+	ObservedFirstSeen       string `json:"observedFirstSeen,omitempty"`
+	ObservedLastSeen        string `json:"observedLastSeen,omitempty"`
+	ObservedConnections     int    `json:"observedConnections,omitempty"`
+	ObservedBytes           int64  `json:"observedBytes,omitempty"`
+	ObservedPort            int    `json:"observedPort,omitempty"`
+	ObservedVia             string `json:"observedVia,omitempty"`
 }
 
 // DiscoveryReport is the unit the collector submits. It is idempotent on

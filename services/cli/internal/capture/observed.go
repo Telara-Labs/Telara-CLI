@@ -27,6 +27,8 @@ type Pair struct {
 	ProcessIdentity string
 	Strength        string
 	ClientKind      string
+	// Class is llm, mcp, or ai. It is not part of the pair identity.
+	Class string `json:"class,omitempty"`
 }
 
 // Observation is the counters for one pair.
@@ -107,6 +109,9 @@ func (s *ObservedStore) Record(p Pair, bytes int64, blocked bool, now time.Time)
 		existing.LastSeen = now.UTC()
 		existing.Connections++
 		existing.Bytes += bytes
+		if existing.Class == "" {
+			existing.Class = p.Class
+		}
 		if blocked {
 			existing.Blocked++
 		}
