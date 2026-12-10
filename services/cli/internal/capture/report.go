@@ -25,15 +25,7 @@ func BuildReports(collector discovery.CollectorIdentity, day string, obs []Obser
 		return nil, fmt.Errorf("capture report has no day")
 	}
 	ordered := append([]Observation(nil), obs...)
-	sort.Slice(ordered, func(i, j int) bool {
-		if ordered[i].Host != ordered[j].Host {
-			return ordered[i].Host < ordered[j].Host
-		}
-		if ordered[i].ProcessIdentity != ordered[j].ProcessIdentity {
-			return ordered[i].ProcessIdentity < ordered[j].ProcessIdentity
-		}
-		return ordered[i].Port < ordered[j].Port
-	})
+	sort.Slice(ordered, func(i, j int) bool { return lessObservation(ordered[i], ordered[j]) })
 	for _, item := range ordered {
 		if stringsContainPath(item.Host) {
 			return nil, fmt.Errorf("capture report host %q contains a path", item.Host)
@@ -49,21 +41,28 @@ func BuildReports(collector discovery.CollectorIdentity, day string, obs []Obser
 		CollectionStatus:  discovery.WireCollectionPartial,
 		ErrorClass:        errorClass,
 	}
-	if len(ordered) == 0 {
+	// A blocked-only pair is not an unmediated assertion, so it never
+	// takes a place on a page. Filtering first keeps every emitted page
+	// except possibly the last at the page size, instead of emitting
+	// short or empty pages whose size says nothing about the estate.
+	var reportable []Observation
+	for _, item := range ordered {
+		if _, ok := assertionFor(scope.SourceScope, item); ok {
+			reportable = append(reportable, item)
+		}
+	}
+	if len(reportable) == 0 {
 		return []discovery.DiscoveryReport{oneReport(collector, day, 1, scope, nil)}, nil
 	}
 	var reports []discovery.DiscoveryReport
-	for start, page := 0, 1; start < len(ordered); start, page = start+MaxAssertionsPerReport, page+1 {
+	for start, page := 0, 1; start < len(reportable); start, page = start+MaxAssertionsPerReport, page+1 {
 		end := start + MaxAssertionsPerReport
-		if end > len(ordered) {
-			end = len(ordered)
+		if end > len(reportable) {
+			end = len(reportable)
 		}
 		assertions := make([]discovery.ResourceAssertion, 0, end-start)
-		for _, item := range ordered[start:end] {
-			assertion, ok := assertionFor(scope.SourceScope, item)
-			if !ok {
-				continue
-			}
+		for _, item := range reportable[start:end] {
+			assertion, _ := assertionFor(scope.SourceScope, item)
 			assertions = append(assertions, assertion)
 		}
 		reports = append(reports, oneReport(collector, day, page, scope, assertions))
@@ -89,7 +88,11 @@ func assertionFor(scope string, item Observation) (discovery.ResourceAssertion, 
 	if item.Connections > 0 && item.Blocked >= item.Connections {
 		return discovery.ResourceAssertion{}, false
 	}
-	sum := sha256.Sum256([]byte(item.Host + "|" + item.ProcessIdentity))
+	// The assertion id covers the whole pair identity. Two pairs for one
+	// host and process that differ only in port, strength, client kind, or
+	// sniffed protocol are two observations, and giving them one id would
+	// make the second look like a duplicate of the first at ingest.
+	sum := sha256.Sum256([]byte(pairKey(item.Pair)))
 	kind := discovery.ResourceKindModel
 	if item.Class == "mcp" {
 		kind = discovery.ResourceKindMCPServerDeployment

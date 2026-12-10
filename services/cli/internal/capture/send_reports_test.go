@@ -72,7 +72,9 @@ func TestUploadReports_PostsEveryPageAndStopsOnFailure(t *testing.T) {
 	}))
 	defer server.Close()
 	client := api.NewClient(server.URL, "test-token")
-	reports := []discovery.DiscoveryReport{{ScanID: "capture-2026-12-09-1"}, {ScanID: "capture-2026-12-09-2"}}
+	// Three pages, with the middle one failing. Page 3 must never be posted:
+	// with only two pages a stop after page 2 proves nothing about later pages.
+	reports := []discovery.DiscoveryReport{{ScanID: "capture-2026-12-09-1"}, {ScanID: "capture-2026-12-09-2"}, {ScanID: "capture-2026-12-09-3"}}
 	err := UploadReports(context.Background(), client, reports)
 	var apiErr *api.APIError
 	if err == nil || !errors.As(err, &apiErr) || apiErr.StatusCode != 500 || len(paths) != 2 {
@@ -80,6 +82,11 @@ func TestUploadReports_PostsEveryPageAndStopsOnFailure(t *testing.T) {
 	}
 	if paths[0] != "/v1/cli/ai-estate/discovery-reports" || !strings.Contains(bodies[0], "capture-2026-12-09-1") || !strings.Contains(bodies[1], "capture-2026-12-09-2") {
 		t.Fatalf("paths %v bodies %v", paths, bodies)
+	}
+	for _, body := range bodies {
+		if strings.Contains(body, "capture-2026-12-09-3") {
+			t.Fatalf("page 3 was posted after page 2 failed: %v", bodies)
+		}
 	}
 	if !strings.Contains(err.Error(), "capture report page 2") {
 		t.Fatalf("%v", err)

@@ -108,6 +108,88 @@ func walkFields(t *testing.T, typ reflect.Type, seen map[reflect.Type]bool) {
 	}
 }
 
+func TestBuildReports_AllBlockedOnlyIsOnePartialEmptyPage(t *testing.T) {
+	when := time.Date(2026, 12, 9, 4, 0, 0, 0, time.UTC)
+	obs := make([]Observation, MaxAssertionsPerReport+1)
+	for i := range obs {
+		obs[i] = Observation{Pair: Pair{Host: "api.moonshot.cn", Port: 443, ProcessIdentity: "sha256:abc" + itoaSmall(i)}, FirstSeen: when, LastSeen: when, Connections: 1, Blocked: 1}
+	}
+	reports, err := BuildReports(discovery.CollectorIdentity{InstallationKey: "device-1", CollectorKind: "capture_proxy"}, "2026-12-09", obs, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Blocked-only pairs take no page place, so 501 of them are still one
+	// page, and that page is partial with no assertions rather than several
+	// empty pages that look like separate collections.
+	if len(reports) != 1 || len(reports[0].ResourceAssertions) != 0 {
+		t.Fatalf("%+v", reports)
+	}
+	if reports[0].Scopes[0].CollectionStatus != discovery.WireCollectionPartial {
+		t.Fatalf("%+v", reports[0].Scopes[0])
+	}
+}
+
+func TestBuildReports_ProtocolSplitKeepsDistinctAssertionIDs(t *testing.T) {
+	when := time.Date(2026, 12, 9, 4, 0, 0, 0, time.UTC)
+	base := Pair{Host: "api.openai.com", Port: 443, ProcessIdentity: "sha256:abc", Strength: "path_hash"}
+	tls := base
+	tls.Protocol = "tls"
+	ssh := base
+	ssh.Protocol = "ssh"
+	obs := []Observation{
+		{Pair: ssh, FirstSeen: when, LastSeen: when, Connections: 1},
+		{Pair: tls, FirstSeen: when, LastSeen: when, Connections: 1},
+	}
+	reports, err := BuildReports(discovery.CollectorIdentity{InstallationKey: "device-1", CollectorKind: "capture_proxy"}, "2026-12-09", obs, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reports) != 1 || len(reports[0].ResourceAssertions) != 2 {
+		t.Fatalf("%+v", reports)
+	}
+	got := reports[0].ResourceAssertions
+	if got[0].SourceAssertionID == got[1].SourceAssertionID {
+		t.Fatalf("tls and ssh pairs share assertion id %s", got[0].SourceAssertionID)
+	}
+	protocols := map[string]bool{got[0].ObservedProtocol: true, got[1].ObservedProtocol: true}
+	if !protocols["tls"] || !protocols["ssh"] {
+		t.Fatalf("protocols %v", protocols)
+	}
+}
+
+func TestBuildReports_DeterministicTotalOrder(t *testing.T) {
+	when := time.Date(2026, 12, 9, 4, 0, 0, 0, time.UTC)
+	mk := func(protocol, strength string, port int) Observation {
+		return Observation{Pair: Pair{Host: "api.openai.com", Port: port, ProcessIdentity: "sha256:abc", Strength: strength, Protocol: protocol}, FirstSeen: when, LastSeen: when, Connections: 1}
+	}
+	forward := []Observation{mk("tls", "signed", 443), mk("ssh", "signed", 443), mk("tls", "path_hash", 443), mk("tls", "signed", 8443)}
+	reversed := []Observation{forward[3], forward[2], forward[1], forward[0]}
+	collector := discovery.CollectorIdentity{InstallationKey: "device-1", CollectorKind: "capture_proxy"}
+	first, err := BuildReports(collector, "2026-12-09", forward, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := BuildReports(collector, "2026-12-09", reversed, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertions := func(reports []discovery.DiscoveryReport) []string {
+		var ids []string
+		for _, report := range reports {
+			for _, assertion := range report.ResourceAssertions {
+				ids = append(ids, assertion.SourceAssertionID+"/"+assertion.ObservedProtocol)
+			}
+		}
+		return ids
+	}
+	if !reflect.DeepEqual(assertions(first), assertions(second)) {
+		t.Fatalf("order depends on input order: %v vs %v", assertions(first), assertions(second))
+	}
+	if len(assertions(first)) != 4 {
+		t.Fatalf("%v", assertions(first))
+	}
+}
+
 func TestBuildReports_BlockedOnlyIsNotAnUnmediatedAssertion(t *testing.T) {
 	when := time.Date(2026, 12, 9, 4, 0, 0, 0, time.UTC)
 	obs := []Observation{

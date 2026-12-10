@@ -91,6 +91,9 @@ func TestObservedStore_OverflowIsMarkedNotDropped(t *testing.T) {
 	if len(obs) != MaxPairsPerDay || dropped != 1 || !overflow {
 		t.Fatalf("len %d dropped %d overflow %v", len(obs), dropped, overflow)
 	}
+	if sentence := store.OverflowSentence(); sentence != "observed pair cap reached, 1 new pairs refused today" {
+		t.Fatalf("overflow sentence %q", sentence)
+	}
 	for _, item := range obs {
 		if item.Host == extra.Host {
 			t.Fatal("the refused pair was stored")
@@ -109,6 +112,23 @@ func TestObservedStore_OverflowIsMarkedNotDropped(t *testing.T) {
 	obs, dropped, overflow = store.Snapshot()
 	if len(obs) != MaxPairsPerDay+1 || dropped != 0 || overflow {
 		t.Fatalf("next day len %d dropped %d overflow %v", len(obs), dropped, overflow)
+	}
+}
+
+func TestObservedStore_RefusesAPairWithNoProcessIdentity(t *testing.T) {
+	store, err := OpenObservedStore(filepath.Join(t.TempDir(), "observed.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	if _, err := store.Record(Pair{Host: "api.openai.com", Port: 443}, 1, false, now); err == nil || err.Error() != "capture observation has no process identity" {
+		t.Fatalf("%v", err)
+	}
+	if obs, dropped, overflow := store.Snapshot(); len(obs) != 0 || dropped != 0 || overflow {
+		t.Fatalf("an unattributable pair was stored: %+v dropped %d overflow %v", obs, dropped, overflow)
+	}
+	if sentence := store.OverflowSentence(); sentence != "" {
+		t.Fatalf("a clean store printed an overflow sentence %q", sentence)
 	}
 }
 

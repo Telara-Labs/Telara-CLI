@@ -70,6 +70,24 @@ type observedFile struct {
 	Observations []Observation `json:"observations"`
 }
 
+// ObservationsPath is ~/.telara/capture/observed.json, beside state.json.
+func ObservationsPath() (string, error) {
+	state, err := StatePath()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(filepath.Dir(state), "observed.json"), nil
+}
+
+// BypassPath is ~/.telara/capture/bypass.json, the fail-open queue file.
+func BypassPath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".telara", "capture", "bypass.json"), nil
+}
+
 // OpenObservedStore reads the file, or starts empty when it is absent.
 func OpenObservedStore(path string) (*ObservedStore, error) {
 	s := &ObservedStore{path: path, observations: map[string]Observation{}}
@@ -108,6 +126,9 @@ func (s *ObservedStore) Record(p Pair, bytes int64, blocked bool, now time.Time)
 	}
 	if p.Host == "" || p.Port <= 0 || bytes < 0 {
 		return false, fmt.Errorf("capture observation is missing a host, a port, or has a negative byte count")
+	}
+	if p.ProcessIdentity == "" {
+		return false, fmt.Errorf("capture observation has no process identity")
 	}
 	day := now.UTC().Format("2006-01-02")
 	if s.day != day {
@@ -168,13 +189,46 @@ func (s *ObservedStore) snapshot() (obs []Observation, dropped int, overflow boo
 	for _, item := range s.observations {
 		obs = append(obs, item)
 	}
-	sort.Slice(obs, func(i, j int) bool {
-		if obs[i].Host != obs[j].Host {
-			return obs[i].Host < obs[j].Host
-		}
-		return obs[i].ProcessIdentity < obs[j].ProcessIdentity
-	})
+	sort.Slice(obs, func(i, j int) bool { return lessObservation(obs[i], obs[j]) })
 	return obs, s.dropped, s.overflow
+}
+
+// lessObservation is the total order over one stored pair. Every field of
+// the pair identity takes part, so two pairs that differ only in port,
+// strength, client kind, or protocol never swap places between snapshots
+// or report pages.
+func lessObservation(a, b Observation) bool {
+	if a.Host != b.Host {
+		return a.Host < b.Host
+	}
+	if a.Port != b.Port {
+		return a.Port < b.Port
+	}
+	if a.ProcessIdentity != b.ProcessIdentity {
+		return a.ProcessIdentity < b.ProcessIdentity
+	}
+	if a.Strength != b.Strength {
+		return a.Strength < b.Strength
+	}
+	if a.ClientKind != b.ClientKind {
+		return a.ClientKind < b.ClientKind
+	}
+	return a.Protocol < b.Protocol
+}
+
+// OverflowSentence is the status line for a day that refused new pairs at
+// the cap. It is empty when nothing was refused, so a clean day prints no
+// overflow line. The refused count is the stored dropped count, and the
+// pairs already stored stay stored.
+func (s *ObservedStore) OverflowSentence() string {
+	if s == nil {
+		return ""
+	}
+	_, dropped, overflow := s.Snapshot()
+	if !overflow || dropped == 0 {
+		return ""
+	}
+	return fmt.Sprintf("observed pair cap reached, %d new pairs refused today", dropped)
 }
 
 // ReportArmed reports whether the first-sight timer and the daily flush are
