@@ -516,14 +516,14 @@ func (p *Proxy) trustReady() error {
 	if p.Intercept == nil || p.Intercept.CA == nil {
 		return fmt.Errorf("capture ca: issuing CA is missing")
 	}
-	_, pinned, _, err := p.Intercept.CA()
+	material, pinned, _, err := p.Intercept.CA()
 	if err != nil {
 		return err
 	}
 	if pinned == nil || pinned.SerialNumber == nil || root.SerialNumber == nil || pinned.SerialNumber.Cmp(root.SerialNumber) != 0 {
 		return fmt.Errorf("capture ca: issuing root serial does not match %s", profile.CASerial)
 	}
-	return nil
+	return ca.Verify(material, pinned, profile.Intercept, p.now())
 }
 
 func (p *Proxy) handshakeTerminator() *tlsterm.Terminator {

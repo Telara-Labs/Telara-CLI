@@ -776,7 +776,17 @@ func TestServe_TrustCheckRefusesBeforeDial(t *testing.T) {
 		t.Fatalf("status %d body %q dials %d", status, body, dialed.Load())
 	}
 	proxy.Intercept.CA = func() (ca.Material, *x509.Certificate, crypto.Signer, error) {
-		return ca.Material{}, pinned, nil, nil
+		return ca.Material{IssuingCertPEM: []byte("not a certificate")}, pinned, nil, nil
+	}
+	status, body = readConnect(t, ln.Addr().String(), "api.anthropic.com:443", "")
+	if status != 503 || body != "capture ca: issuing CA is not signed by the tenant root\n" || dialed.Load() != 0 {
+		t.Fatalf("status %d body %q dials %d", status, body, dialed.Load())
+	}
+	now := time.Now().UTC()
+	material, issuingRoot := issuingSignedBy(t, now, big.NewInt(0x3a91c2), []string{"api.anthropic.com"})
+	proxy.TrustRoots = func() ([]*x509.Certificate, error) { return []*x509.Certificate{issuingRoot}, nil }
+	proxy.Intercept.CA = func() (ca.Material, *x509.Certificate, crypto.Signer, error) {
+		return material, issuingRoot, nil, nil
 	}
 	if err := proxy.trustReady(); err != nil {
 		t.Fatal(err)
@@ -1138,6 +1148,45 @@ type prefixConn struct {
 }
 
 func (p prefixConn) Read(b []byte) (int, error) { return p.Reader.Read(b) }
+
+func issuingSignedBy(t *testing.T, now time.Time, serial *big.Int, hosts []string) (ca.Material, *x509.Certificate) {
+	t.Helper()
+	rootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootTpl := &x509.Certificate{
+		SerialNumber: serial, Subject: pkix.Name{CommonName: "tenant-root"},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(365 * 24 * time.Hour),
+		IsCA: true, BasicConstraintsValid: true, MaxPathLen: 1,
+		KeyUsage: x509.KeyUsageCertSign,
+	}
+	rootDER, err := x509.CreateCertificate(rand.Reader, rootTpl, rootTpl, &rootKey.PublicKey, rootKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := x509.ParseCertificate(rootDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuingKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuingTpl := &x509.Certificate{
+		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "issuing"},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(30 * 24 * time.Hour),
+		IsCA: true, BasicConstraintsValid: true, MaxPathLen: 0, MaxPathLenZero: true,
+		KeyUsage:                    x509.KeyUsageCertSign,
+		PermittedDNSDomains:         hosts,
+		PermittedDNSDomainsCritical: true,
+	}
+	issuingDER, err := x509.CreateCertificate(rand.Reader, issuingTpl, root, &issuingKey.PublicKey, rootKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ca.Material{IssuingCertPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: issuingDER})}, root
+}
 
 func testIssuing(t *testing.T, now time.Time) (ca.Material, *x509.Certificate, *ecdsa.PrivateKey) {
 	t.Helper()
