@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/agent"
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/api"
 )
 
 const sealHandleAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
@@ -25,7 +28,34 @@ type sealGrantRequest struct {
 
 // requestSealGrant asks the gateway for a handle. An empty API URL is not a grant.
 var requestSealGrant = func(req sealGrantRequest) (string, error) {
-	return postSealGrant(sealAPIURL, req)
+	if strings.TrimSpace(sealAPIURL) == "" {
+		return "", fmt.Errorf("capture seal grant is not configured")
+	}
+	if prefs == nil {
+		return "", fmt.Errorf("not logged in — run: telara login")
+	}
+	client, err := receiverClient(true)
+	if err != nil {
+		return "", err
+	}
+	client.BaseURL = strings.TrimRight(sealAPIURL, "/")
+	var out struct {
+		Handle string `json:"handle"`
+	}
+	body := map[string]any{
+		"credential": req.Credential, "hosts": req.Hosts, "models": req.Models, "ttl_seconds": req.TTLSeconds,
+	}
+	if err := client.PostProved(context.Background(), "/v1/cli/sealed-grants", body, &out); err != nil {
+		var apiErr *api.APIError
+		if errors.As(err, &apiErr) && apiErr.Message != "" {
+			return "", fmt.Errorf("%s", apiErr.Message)
+		}
+		return "", err
+	}
+	if !sealHandleShape(out.Handle) {
+		return "", fmt.Errorf("handle has the wrong shape")
+	}
+	return out.Handle, nil
 }
 
 // sealAPIURL is the gateway base. Empty means the command cannot ask for a grant.

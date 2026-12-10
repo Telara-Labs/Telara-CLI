@@ -110,6 +110,11 @@ func (c *Client) do(ctx context.Context, method, path string, body, out interfac
 	return c.send(ctx, method, path, body, out, false)
 }
 
+// PostProved posts one JSON body with the person's token and this device's proof.
+func (c *Client) PostProved(ctx context.Context, path string, body, out interface{}) error {
+	return c.doProved(ctx, "POST", path, body, out)
+}
+
 // doProved is do with a DPoP proof by the client's own key. A client with no key
 // cannot make the request at all.
 func (c *Client) doProved(ctx context.Context, method, path string, body, out interface{}) error {

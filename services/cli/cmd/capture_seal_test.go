@@ -113,3 +113,14 @@ func TestPostSealGrant_PostsTheRequestAndRefusesAnEmptyURL(t *testing.T) {
 		t.Fatalf("handle %s body %s", handle, got)
 	}
 }
+
+func TestRequestSealGrant_RefusesWhenNotLoggedIn(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	previous := sealAPIURL
+	sealAPIURL = "https://api.telara.dev"
+	t.Cleanup(func() { sealAPIURL = previous })
+	_, err := requestSealGrant(sealGrantRequest{Credential: "reg_3f1c", Hosts: []string{"api.anthropic.com"}, Models: []string{"claude-*"}, TTLSeconds: 60})
+	if err == nil || !strings.Contains(err.Error(), "not logged in") {
+		t.Fatal(err)
+	}
+}
