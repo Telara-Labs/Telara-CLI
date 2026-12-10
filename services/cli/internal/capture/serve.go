@@ -412,7 +412,7 @@ func (p *Proxy) intercepts(host string) bool {
 	if p.Intercept != nil && p.Intercept.CA != nil {
 		material, _, _, err := p.Intercept.CA()
 		if err == nil {
-			if material.Expired(p.now()) {
+			if material.Expired(p.now()) || !material.Covers(tlsterm.LeafNotAfter(p.now())) {
 				return false
 			}
 			allowed, perr := material.Permits(host)

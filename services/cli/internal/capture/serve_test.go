@@ -1135,6 +1135,61 @@ func TestServe_ExpiredIssuingCAStaysATunnel(t *testing.T) {
 	}
 }
 
+func TestServe_IssuingCAThatCannotCoverALeafStaysATunnel(t *testing.T) {
+	echo, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echo.Close()
+	go func() {
+		c, err := echo.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _ = io.WriteString(c, "tunneled")
+	}()
+	issued := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	material, root, key := testIssuing(t, issued)
+	now := issued.Add(29*24*time.Hour + 2*time.Hour)
+	if material.Expired(now) || material.Covers(tlsterm.LeafNotAfter(now)) {
+		t.Fatalf("expired %v covers %v", material.Expired(now), material.Covers(tlsterm.LeafNotAfter(now)))
+	}
+	var dialed atomic.Int32
+	proxy := &Proxy{
+		ServiceUID: 501,
+		Now:        func() time.Time { return now },
+		Peer:       func(net.Conn) (int, error) { return 501, nil },
+		Resolve:    func(string) ([]net.IP, error) { return []net.IP{net.ParseIP("1.1.1.1")}, nil },
+		Dial: func(_ context.Context, _, addr string) (net.Conn, error) {
+			dialed.Add(1)
+			return net.Dial("tcp", echo.Addr().String())
+		},
+		Profile: func() Profile {
+			profile := DefaultProfile()
+			profile.Intercept = []string{"api.anthropic.com"}
+			return profile
+		},
+		Intercept: &tlsterm.Terminator{
+			Hosts:   func() map[string]struct{} { return map[string]struct{}{"api.anthropic.com": {}} },
+			CA:      func() (ca.Material, *x509.Certificate, crypto.Signer, error) { return material, root, key, nil },
+			Process: func() string { return "sha256:curl" },
+			Clock:   func() time.Time { return now },
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ln, err := listenCapture(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go proxy.Serve(ctx, ln)
+	status, body := readConnect(t, ln.Addr().String(), "api.anthropic.com:443", "")
+	if status != 200 || dialed.Load() != 1 {
+		t.Fatalf("status %d body %s dials %d", status, body, dialed.Load())
+	}
+}
+
 func TestServe_ChainUsesTheExplicitProxy(t *testing.T) {
 	explicit, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

@@ -46,6 +46,11 @@ func TestMintLeaf_TwentyFourHoursAndBackdated(t *testing.T) {
 	if _, _, err := MintLeaf(issuing, issuingKey, "bank.example.com", now); err == nil || err.Error() != "tlsterm: sni bank.example.com is not permitted by the issuing CA" {
 		t.Fatalf("%v", err)
 	}
+	short := *issuing
+	short.NotAfter = now.Add(time.Hour)
+	if _, _, err := MintLeaf(&short, issuingKey, "api.anthropic.com", now); err == nil || err.Error() != "tlsterm: issuing CA expires before the leaf" {
+		t.Fatalf("%v", err)
+	}
 }
 
 func TestSNI_NotOnTheInterceptList(t *testing.T) {

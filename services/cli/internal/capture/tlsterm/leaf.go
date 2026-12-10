@@ -20,6 +20,12 @@ const (
 	leafBackdate = 5 * time.Minute
 )
 
+// LeafNotAfter is the end of a leaf minted at now. The leaf is backdated
+// five minutes and then lives 24 hours.
+func LeafNotAfter(now time.Time) time.Time {
+	return now.Add(-leafBackdate).Add(leafLife)
+}
+
 // RefuseSNI reports the plan's sentence when the server name is not on the
 // intercept list. The list holds exact hosts and *.suffix patterns.
 func RefuseSNI(sni string, hosts map[string]struct{}) error {
@@ -39,6 +45,11 @@ func MintLeaf(issuing *x509.Certificate, signer crypto.Signer, sni string, now t
 	if !issuingPermits(issuing, sni) {
 		return nil, nil, fmt.Errorf("tlsterm: sni %s is not permitted by the issuing CA", sni)
 	}
+	start := now.Add(-leafBackdate)
+	end := start.Add(leafLife)
+	if end.After(issuing.NotAfter) {
+		return nil, nil, fmt.Errorf("tlsterm: issuing CA expires before the leaf")
+	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, nil, err
@@ -47,13 +58,12 @@ func MintLeaf(issuing *x509.Certificate, signer crypto.Signer, sni string, now t
 	if err != nil {
 		return nil, nil, err
 	}
-	start := now.Add(-leafBackdate)
 	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
 		SerialNumber: serial,
 		Subject:      pkix.Name{CommonName: sni},
 		DNSNames:     []string{sni},
 		NotBefore:    start,
-		NotAfter:     start.Add(leafLife),
+		NotAfter:     end,
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}, issuing, &key.PublicKey, signer)
