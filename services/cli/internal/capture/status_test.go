@@ -68,3 +68,100 @@ func TestDecideOffline_ClosedClassIsNamedOnce(t *testing.T) {
 		t.Fatal(text)
 	}
 }
+
+func TestFlushBypasses_ClearsTheClosedClassAndKeepsThePin(t *testing.T) {
+	dir := t.TempDir()
+	bypass := filepath.Join(dir, "bypass.json")
+	status := filepath.Join(dir, "status.json")
+	if err := writeBypassFile(bypass, []BypassRecord{{Class: "llm", Dest: "/mcp"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeStatusSnapshot(status, StatusSnapshot{PinnedVersion: "1.2.3", Closed: []string{"llm"}}); err != nil {
+		t.Fatal(err)
+	}
+	proxy := &Proxy{
+		BypassPath: bypass,
+		StatusPath: status,
+		Upload: func(records []BypassRecord) error {
+			if len(records) != 1 || records[0].Dest != "/mcp" {
+				t.Fatalf("%+v", records)
+			}
+			return nil
+		},
+	}
+	proxy.queue.closed = map[string]bool{"llm": true}
+	proxy.queue.pending = 1
+	if err := proxy.flushBypasses(); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := ReadStatus(status)
+	if err != nil || snap.PinnedVersion != "1.2.3" || len(snap.Closed) != 0 || proxy.queue.closed["llm"] {
+		t.Fatalf("%+v closed %v %v", snap, proxy.queue.closed, err)
+	}
+	kept, err := os.ReadFile(bypass)
+	if err != nil || string(kept) != "[]" {
+		t.Fatalf("queue %s %v", kept, err)
+	}
+}
+
+func TestFlushBypasses_FailedUploadKeepsTheClosedClass(t *testing.T) {
+	dir := t.TempDir()
+	bypass := filepath.Join(dir, "bypass.json")
+	status := filepath.Join(dir, "status.json")
+	if err := writeBypassFile(bypass, []BypassRecord{{Class: "llm", Dest: "/mcp"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeStatusSnapshot(status, StatusSnapshot{PinnedVersion: "1.2.3", Closed: []string{"llm"}}); err != nil {
+		t.Fatal(err)
+	}
+	proxy := &Proxy{
+		BypassPath: bypass,
+		StatusPath: status,
+		Upload:     func([]BypassRecord) error { return os.ErrClosed },
+	}
+	proxy.queue.closed = map[string]bool{"llm": true}
+	if err := proxy.flushBypasses(); err == nil {
+		t.Fatal("a failed upload was treated as sent")
+	}
+	snap, err := ReadStatus(status)
+	if err != nil || snap.PinnedVersion != "1.2.3" || len(snap.Closed) != 1 || !proxy.queue.closed["llm"] {
+		t.Fatalf("%+v %v", snap, err)
+	}
+	body, err := os.ReadFile(bypass)
+	if err != nil || !strings.Contains(string(body), "/mcp") {
+		t.Fatalf("queue %s %v", body, err)
+	}
+}
+
+func TestLoadBypass_FullQueueNamesEveryClass(t *testing.T) {
+	dir := t.TempDir()
+	bypass := filepath.Join(dir, "bypass.json")
+	status := filepath.Join(dir, "status.json")
+	records := make([]BypassRecord, offlineQueueCap)
+	for i := range records {
+		records[i] = BypassRecord{Class: "llm", Dest: "/mcp"}
+	}
+	if err := writeBypassFile(bypass, records); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeStatusSnapshot(status, StatusSnapshot{PinnedVersion: "1.2.3"}); err != nil {
+		t.Fatal(err)
+	}
+	proxy := &Proxy{BypassPath: bypass, StatusPath: status}
+	if err := proxy.loadBypass(); err != nil {
+		t.Fatal(err)
+	}
+	if err := proxy.loadBypass(); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := ReadStatus(status)
+	if err != nil || snap.PinnedVersion != "1.2.3" || len(snap.Closed) != 3 {
+		t.Fatalf("%+v %v", snap, err)
+	}
+	text := strings.Join(StatusSentences(snap), "\n")
+	for _, class := range []string{"llm", "mcp", "other"} {
+		if !strings.Contains(text, class+" is closed, bypass queue is full") || !proxy.queue.closed[class] {
+			t.Fatalf("%s\n%v", text, proxy.queue.closed)
+		}
+	}
+}

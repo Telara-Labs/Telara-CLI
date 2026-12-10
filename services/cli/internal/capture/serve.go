@@ -324,19 +324,29 @@ func (p *Proxy) loadBypass() error {
 		return nil
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if p.loaded {
+		p.mu.Unlock()
 		return nil
 	}
 	records, err := readBypassFile(p.BypassPath)
 	if err != nil {
+		p.mu.Unlock()
 		return err
 	}
 	p.queue.pending = len(records)
-	if len(records) >= offlineQueueCap {
+	full := len(records) >= offlineQueueCap
+	if full {
 		p.queue.closed = map[string]bool{"llm": true, "mcp": true, "other": true}
 	}
 	p.loaded = true
+	p.mu.Unlock()
+	if full {
+		for _, class := range []string{"llm", "mcp", "other"} {
+			if err := recordClosedClass(p.StatusPath, class); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
@@ -358,7 +368,7 @@ func (p *Proxy) flushBypasses() error {
 	p.queue.pending = 0
 	p.queue.closed = map[string]bool{}
 	p.mu.Unlock()
-	return nil
+	return clearClosedClasses(p.StatusPath)
 }
 
 func (p *Proxy) profile() Profile {

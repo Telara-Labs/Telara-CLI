@@ -52,6 +52,24 @@ func (p *Proxy) decideOffline(class string, mode FailMode) offlineDecision {
 	return decision
 }
 
+func clearClosedClasses(path string) error {
+	if path == "" {
+		return nil
+	}
+	snap, err := ReadStatus(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if len(snap.Closed) == 0 {
+		return nil
+	}
+	snap.Closed = nil
+	return writeStatusSnapshot(path, snap)
+}
+
 func recordClosedClass(path, class string) error {
 	if path == "" || class == "" {
 		return nil
