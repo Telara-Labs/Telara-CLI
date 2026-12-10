@@ -37,6 +37,9 @@ type Receiver struct {
 	// OnWait sees every successful wait. A nil hook changes nothing. Capture
 	// uses it to swap the profile. It does not decide whether Act runs.
 	OnWait func(*api.ReceiverWait)
+	// StartVersion is the version already applied. The first wait asks for
+	// what changed after it. Empty starts from the first answer.
+	StartVersion string
 	// Act runs the device's enforcement and reports the machine (telara scan).
 	Act func(ctx context.Context) error
 	// Fallback overrides the five minute fallback check; zero uses Fallback.
@@ -74,7 +77,7 @@ func (r *Receiver) Run(ctx context.Context) error {
 	if retry <= 0 {
 		retry = 30 * time.Second
 	}
-	version, acts := "", 0
+	version, acts := r.StartVersion, 0
 	var lastAct time.Time
 	act := func(why string) error {
 		r.logf("acting: %s", why)
@@ -118,7 +121,7 @@ func (r *Receiver) Run(ctx context.Context) error {
 			if err := act("enforcement inputs changed (" + w.Version + ")"); err != nil {
 				return stopped(err)
 			}
-		case r.clock().Sub(lastAct) >= fallback:
+		case !lastAct.IsZero() && r.clock().Sub(lastAct) >= fallback:
 			if err := act("five minute fallback check"); err != nil {
 				return stopped(err)
 			}

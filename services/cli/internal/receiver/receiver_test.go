@@ -69,6 +69,25 @@ func TestReceiverActsOnFirstContactOnChangeAndOnTheFallback(t *testing.T) {
 	}
 }
 
+func TestReceiver_StartVersionAsksForWhatChangedAfterIt(t *testing.T) {
+	now := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
+	f := &fakeControl{steps: []step{
+		{wait: &api.ReceiverWait{Version: "v9"}},
+	}, now: &now}
+	r := &Receiver{
+		Control: f, InstallationKey: "dev", StartVersion: "v9", Retry: time.Millisecond,
+		now: func() time.Time { return now },
+		Act: func(context.Context) error { t.Fatal("an unchanged profile ran the scan"); return nil },
+	}
+	err := r.Run(context.Background())
+	if !errors.Is(err, ErrNotBound) {
+		t.Fatal(err)
+	}
+	if len(f.versions) < 1 || f.versions[0] != "v9" {
+		t.Fatalf("first wait %v", f.versions)
+	}
+}
+
 func TestReceiver_OnWaitSeesTheProfileOnEveryWait(t *testing.T) {
 	now := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
 	raw := []byte(`{"fail_mode":{"llm":"fail_closed","mcp":"fail_closed","other":"fail_closed"},"max_offline_seconds":600}`)

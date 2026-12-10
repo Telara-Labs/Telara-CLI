@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/api"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/capture"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/schedule"
 )
@@ -118,7 +119,7 @@ func TestCaptureInstallRefusesWhenEnrollmentFails(t *testing.T) {
 	t.Setenv("HOME", home)
 	previousEnroll, previousRevoked := captureEnroll, captureRevoked
 	captureEnroll = func() error { return fmt.Errorf("register the capture device: not logged in") }
-	captureRevoked = func(context.Context) (bool, error) { return true, nil }
+	captureRevoked = func(context.Context) (bool, *api.ReceiverWait, error) { return true, nil, nil }
 	t.Cleanup(func() {
 		captureEnroll = previousEnroll
 		captureRevoked = previousRevoked
@@ -234,9 +235,9 @@ func TestCaptureRunSandboxDoesNotPollAndCannotPrompt(t *testing.T) {
 	t.Cleanup(func() {
 		captureRevoked, captureConfigFile, captureNonInteractive = previousRevoked, previousConfig, previousPrompt
 	})
-	captureRevoked = func(context.Context) (bool, error) {
+	captureRevoked = func(context.Context) (bool, *api.ReceiverWait, error) {
 		t.Fatal("sandbox mode polled the receiver")
-		return false, nil
+		return false, nil, nil
 	}
 	dir := t.TempDir()
 	key := filepath.Join(dir, "key")
@@ -365,5 +366,35 @@ func TestCaptureRunListensUntilCancelled(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("capture run did not stop")
+	}
+}
+
+func TestCaptureRunPassesTheWaitProfileToTheProxy(t *testing.T) {
+	previousRevoked, previousLoop, previousListen := captureRevoked, captureProfileLoop, captureListen
+	t.Cleanup(func() {
+		captureRevoked, captureProfileLoop, captureListen = previousRevoked, previousLoop, previousListen
+	})
+	raw := json.RawMessage(`{"blocked_destinations":["api.moonshot.cn"]}`)
+	captureRevoked = func(context.Context) (bool, *api.ReceiverWait, error) {
+		return false, &api.ReceiverWait{Version: "v9", CaptureProfile: raw}, nil
+	}
+	started := make(chan string, 1)
+	captureProfileLoop = func(ctx context.Context, _ func(error), _ chan<- capture.ProfileUpdate, since string) error {
+		started <- since
+		<-ctx.Done()
+		return nil
+	}
+	captureListen = func(_ context.Context, updates <-chan capture.ProfileUpdate) error {
+		got := <-updates
+		if got.Version != "v9" || string(got.Raw) != string(raw) {
+			t.Fatalf("profile %s %s", got.Version, got.Raw)
+		}
+		return nil
+	}
+	if err := runCaptureCommand(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if since := <-started; since != "v9" {
+		t.Fatalf("next wait started at %q", since)
 	}
 }

@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -10,12 +11,15 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/agent"
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/api"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/capture"
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/receiver"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/schedule"
 )
 
@@ -39,20 +43,54 @@ var (
 	}
 	// captureRevoked asks whether the server still accepts this device. A
 	// revoked receiver is not bound, and the proxy must not keep listening.
-	captureRevoked = func(ctx context.Context) (bool, error) {
+	// A still-bound device returns the wait, including its capture profile.
+	captureRevoked = func(ctx context.Context) (bool, *api.ReceiverWait, error) {
 		client, err := receiverClient(false)
 		if err != nil {
-			return false, err
+			return false, nil, err
 		}
-		_, err = client.WaitEstateReceiver(ctx, installationKey(), "capture-revoke-check")
+		wait, err := client.WaitEstateReceiver(ctx, installationKey(), "capture-revoke-check")
 		if err == nil {
-			return false, nil
+			return false, wait, nil
 		}
 		if strings.Contains(err.Error(), "not the registered receiver") {
-			return true, nil
+			return true, nil, nil
 		}
-		return false, err
+		return false, nil, err
 	}
+	// captureProfileLoop holds the receiver wait and sends each later profile.
+	// Act does nothing. A revoked key stops the proxy and returns that error.
+	captureProfileLoop = func(ctx context.Context, stop func(error), updates chan<- capture.ProfileUpdate, since string) error {
+		client, err := receiverClient(false)
+		if err != nil {
+			return err
+		}
+		r := &receiver.Receiver{
+			Control:         client,
+			InstallationKey: installationKey(),
+			StartVersion:    since,
+			Log:             os.Stderr,
+			Act:             func(context.Context) error { return nil },
+			OnWait: func(w *api.ReceiverWait) {
+				if w == nil {
+					return
+				}
+				update := capture.ProfileUpdate{Version: w.Version, Raw: append(json.RawMessage(nil), w.CaptureProfile...)}
+				select {
+				case <-ctx.Done():
+				case updates <- update:
+				}
+			},
+		}
+		err = r.Run(ctx)
+		if errors.Is(err, receiver.ErrNotBound) {
+			fmt.Fprintln(os.Stderr, err)
+			stop(err)
+			return nil
+		}
+		return err
+	}
+	captureListen = capture.RunWithProfiles
 )
 
 func init() {
@@ -111,14 +149,45 @@ func runCaptureCommand(ctx context.Context) error {
 		}
 		return capture.RunSandbox(ctx, cfg)
 	}
-	revoked, err := captureRevoked(ctx)
+	revoked, first, err := captureRevoked(ctx)
 	if err != nil {
 		return err
 	}
 	if revoked {
 		return fmt.Errorf("capture enrollment was revoked")
 	}
-	return capture.Run(ctx)
+	updates := make(chan capture.ProfileUpdate, 1)
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var stopErr error
+	var stopMu sync.Mutex
+	stop := func(reason error) {
+		stopMu.Lock()
+		stopErr = reason
+		stopMu.Unlock()
+		cancel()
+	}
+	since := ""
+	if first != nil {
+		since = first.Version
+		updates <- capture.ProfileUpdate{Version: first.Version, Raw: append(json.RawMessage(nil), first.CaptureProfile...)}
+	}
+	go func() {
+		if err := captureProfileLoop(runCtx, stop, updates, since); err != nil && runCtx.Err() == nil {
+			stop(err)
+		}
+	}()
+	err = captureListen(runCtx, updates)
+	stopMu.Lock()
+	reason := stopErr
+	stopMu.Unlock()
+	if errors.Is(reason, receiver.ErrNotBound) {
+		return nil
+	}
+	if reason != nil {
+		return reason
+	}
+	return err
 }
 
 func capturePrompt(why string) error {

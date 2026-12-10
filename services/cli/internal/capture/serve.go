@@ -51,6 +51,8 @@ type Proxy struct {
 	// IssuerKnown reports a leaf issuer this release treats as the provider's
 	// own. Nil uses PublicIssuer.
 	IssuerKnown func(string) bool
+	// Log receives a refused capture profile. Nil discards it.
+	Log io.Writer
 
 	mu              sync.Mutex
 	sessionKey      string
