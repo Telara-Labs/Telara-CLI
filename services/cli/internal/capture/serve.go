@@ -9,8 +9,11 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
+
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/discovery"
 )
 
 // Proxy is the loopback capture listener. It forwards the mediated paths and
@@ -27,16 +30,30 @@ type Proxy struct {
 	Now        func() time.Time
 	BypassPath string
 	Upload     func([]BypassRecord) error
+	// Identity is the process that opened the connection. A known host is not
+	// recorded without it.
+	Identity        func() (processIdentity, strength, clientKind string, err error)
+	Observations    *ObservedStore
+	InstallationKey string
+	ReportUpload    func([]discovery.DiscoveryReport) error
 
-	mu        sync.Mutex
-	profileMu sync.RWMutex
-	queue     offlineQueue
-	clock     contactClock
-	timer     *time.Timer
-	gen       int
-	loaded    bool
-	events    []Event
+	mu              sync.Mutex
+	profileMu       sync.RWMutex
+	queue           offlineQueue
+	clock           contactClock
+	timer           *time.Timer
+	gen             int
+	loaded          bool
+	events          []Event
+	unseen          []string
+	classifyErr     []string
+	classifyDropped int
 }
+
+const (
+	maxUnseenHosts    = 2048
+	maxClassifyErrors = 64
+)
 
 // Events returns the metadata recorded so far. The events have no body.
 func (p *Proxy) Events() []Event {
@@ -57,7 +74,11 @@ func (p *Proxy) Serve(ctx context.Context, ln net.Listener) error {
 		if p.timer != nil {
 			p.timer.Stop()
 		}
+		store := p.Observations
 		p.mu.Unlock()
+		if store != nil {
+			store.StopReports()
+		}
 		srv.Close()
 	}()
 	err := srv.Serve(&admitListener{Listener: ln, proxy: p})
@@ -81,12 +102,25 @@ func (p *Proxy) serveConnect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	addr, err := WriteConnect(w, host, port, p.profile().BlockedDestinations, p.Resolve)
+	host = strings.ToLower(strings.TrimSpace(host))
+	addr, err := DialTarget(host, port, p.profile().BlockedDestinations, p.Resolve)
 	if err != nil {
-		if !DestinationBlocked(err) {
+		if DestinationBlocked(err) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, destinationBlockedBody)
+			p.observeBlocked(host, port)
+		} else {
 			http.Error(w, err.Error(), http.StatusForbidden)
 		}
 		p.record(Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusForbidden})
+		return
+	}
+	sight, sightErr := p.prepareSight(host, port)
+	if sightErr != nil {
+		http.Error(w, sightErr.Error(), http.StatusServiceUnavailable)
+		p.addClassifyError(sightErr.Error())
+		p.record(Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusServiceUnavailable})
 		return
 	}
 	dial := p.Dial
@@ -127,6 +161,7 @@ func (p *Proxy) serveConnect(w http.ResponseWriter, r *http.Request) {
 	}()
 	toClient, _ = io.Copy(client, upstream)
 	wg.Wait()
+	p.finishSight(sight, toUp+toClient, false)
 	p.record(Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusOK, Bytes: toUp + toClient})
 }
 
@@ -285,6 +320,140 @@ func (p *Proxy) record(event Event) {
 	p.mu.Lock()
 	p.events = append(p.events, event)
 	p.mu.Unlock()
+}
+
+// prepareSight classifies a CONNECT host. An empty known list means this
+// profile is not classifying, and the connection proceeds as before. A known
+// host without a store or a process identity is refused. An unknown host is
+// named unseen and is not stored.
+func (p *Proxy) prepareSight(host string, port int) (SightResult, error) {
+	known := p.profile().KnownAIDestinations
+	if len(known) == 0 {
+		return SightResult{}, nil
+	}
+	set, err := NewHostSet(known)
+	if err != nil {
+		return SightResult{}, err
+	}
+	if !set.Match(host) {
+		if err := p.addUnseen(host); err != nil {
+			p.addClassifyError(err.Error())
+		}
+		return SightResult{Sight: SightUnseen}, nil
+	}
+	if p.Observations == nil {
+		return SightResult{}, fmt.Errorf("capture observation store is not configured")
+	}
+	id, strength, kind, err := p.processIdentity()
+	if err != nil {
+		return SightResult{}, err
+	}
+	return SightResult{Sight: SightKnown, Pair: Pair{Host: host, Port: port, ProcessIdentity: id, Strength: strength, ClientKind: kind}}, nil
+}
+
+func (p *Proxy) processIdentity() (string, string, string, error) {
+	if p.Identity == nil {
+		return "", "", "", fmt.Errorf("capture observation has no process identity")
+	}
+	id, strength, kind, err := p.Identity()
+	if err != nil {
+		return "", "", "", err
+	}
+	if id == "" {
+		return "", "", "", fmt.Errorf("capture observation has no process identity")
+	}
+	return id, strength, kind, nil
+}
+
+func (p *Proxy) observeBlocked(host string, port int) {
+	sight, err := p.prepareSight(host, port)
+	if err != nil {
+		p.addClassifyError(err.Error())
+		return
+	}
+	p.finishSight(sight, 0, true)
+}
+
+func (p *Proxy) finishSight(sight SightResult, n int64, blocked bool) {
+	if sight.Sight != SightKnown || p.Observations == nil {
+		return
+	}
+	known := p.profile().KnownAIDestinations
+	set, err := NewHostSet(known)
+	if err != nil {
+		p.addClassifyError(err.Error())
+		return
+	}
+	result, err := NoteKnown(set, p.Observations, sight.Pair, n, blocked, p.now())
+	if err != nil {
+		p.addClassifyError(err.Error())
+		return
+	}
+	if result.Sight != SightKnown {
+		p.addClassifyError("capture observation was known and then unseen")
+		return
+	}
+	store := p.Observations
+	key := p.InstallationKey
+	upload := p.ReportUpload
+	store.ArmReport(result.First, func() { p.reportObservations(store, key, upload) }, func() { p.reportObservations(store, key, upload) })
+}
+
+func (p *Proxy) reportObservations(store *ObservedStore, key string, upload func([]discovery.DiscoveryReport) error) {
+	if err := store.SendReports(key, upload); err != nil {
+		p.addClassifyError(err.Error())
+	}
+}
+
+// Unseen returns hosts that were tunneled and are not in the known AI set.
+// The list is not a clean result.
+func (p *Proxy) Unseen() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := append([]string{}, p.unseen...)
+	return out
+}
+
+// ClassifyErrors returns classification failures. A full list names how many
+// later errors were refused.
+func (p *Proxy) ClassifyErrors() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := append([]string{}, p.classifyErr...)
+	if p.classifyDropped > 0 {
+		out = append(out, fmt.Sprintf("further classify errors were refused: %d", p.classifyDropped))
+	}
+	return out
+}
+
+func (p *Proxy) addUnseen(host string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, existing := range p.unseen {
+		if existing == host {
+			return nil
+		}
+	}
+	if len(p.unseen) >= maxUnseenHosts {
+		return fmt.Errorf("unseen host list is full")
+	}
+	p.unseen = append(p.unseen, host)
+	return nil
+}
+
+func (p *Proxy) addClassifyError(msg string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, existing := range p.classifyErr {
+		if existing == msg {
+			return
+		}
+	}
+	if len(p.classifyErr) >= maxClassifyErrors {
+		p.classifyDropped++
+		return
+	}
+	p.classifyErr = append(p.classifyErr, msg)
 }
 
 func splitConnect(hostport string) (string, int, error) {

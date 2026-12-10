@@ -57,6 +57,14 @@ func (a *reportArm) arm(first bool, sightDelay, flushDelay time.Duration, report
 	}
 }
 
+// StopReports stops the report timers. Serve calls it when the listener stops.
+func (s *ObservedStore) StopReports() {
+	if s == nil {
+		return
+	}
+	s.reports.stop()
+}
+
 func (a *reportArm) stop() {
 	a.mu.Lock()
 	defer a.mu.Unlock()

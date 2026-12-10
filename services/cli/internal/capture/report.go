@@ -59,7 +59,11 @@ func BuildReports(collector discovery.CollectorIdentity, day string, obs []Obser
 		}
 		assertions := make([]discovery.ResourceAssertion, 0, end-start)
 		for _, item := range ordered[start:end] {
-			assertions = append(assertions, assertionFor(scope.SourceScope, item))
+			assertion, ok := assertionFor(scope.SourceScope, item)
+			if !ok {
+				continue
+			}
+			assertions = append(assertions, assertion)
 		}
 		reports = append(reports, oneReport(collector, day, page, scope, assertions))
 	}
@@ -79,7 +83,11 @@ func oneReport(collector discovery.CollectorIdentity, day string, page int, scop
 	}
 }
 
-func assertionFor(scope string, item Observation) discovery.ResourceAssertion {
+func assertionFor(scope string, item Observation) (discovery.ResourceAssertion, bool) {
+	// A host whose every connection was refused was not reached outside Telara.
+	if item.Connections > 0 && item.Blocked >= item.Connections {
+		return discovery.ResourceAssertion{}, false
+	}
 	sum := sha256.Sum256([]byte(item.Host + "|" + item.ProcessIdentity))
 	kind := discovery.ResourceKindModel
 	if item.Class == "mcp" {
@@ -104,5 +112,5 @@ func assertionFor(scope string, item Observation) discovery.ResourceAssertion {
 		ObservedBytes:           item.Bytes,
 		ObservedPort:            item.Port,
 		ObservedVia:             "connect",
-	}
+	}, true
 }

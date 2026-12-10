@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"time"
 )
 
 // HostSet matches catalog-known AI hosts. An unknown host does not match.
@@ -57,6 +58,45 @@ func (h *HostSet) Match(host string) bool {
 		}
 	}
 	return false
+}
+
+const (
+	// SightKnown is a catalog-known AI host. It is the only host that is recorded.
+	SightKnown = "known"
+	// SightUnseen is a host the device cannot call AI. It is not a clean estate.
+	SightUnseen = "unseen"
+)
+
+// SightResult is the classification of one destination. First is set only
+// when a known host was stored for the first time.
+type SightResult struct {
+	Sight string
+	First bool
+	Pair  Pair
+}
+
+// NoteKnown records a connection only when the host is in the known set and
+// the process identity is present. An unknown host is unseen and is not
+// written. A nil set, a nil store, or a missing process is an error, because
+// those are not evidence that the estate is clean.
+func NoteKnown(set *HostSet, store *ObservedStore, pair Pair, bytes int64, blocked bool, now time.Time) (SightResult, error) {
+	if set == nil {
+		return SightResult{}, fmt.Errorf("capture classification is not configured")
+	}
+	if !set.Match(pair.Host) {
+		return SightResult{Sight: SightUnseen}, nil
+	}
+	if store == nil {
+		return SightResult{}, fmt.Errorf("capture observation store is not configured")
+	}
+	if pair.ProcessIdentity == "" {
+		return SightResult{}, fmt.Errorf("capture observation has no process identity")
+	}
+	first, err := store.Record(pair, bytes, blocked, now)
+	if err != nil {
+		return SightResult{}, err
+	}
+	return SightResult{Sight: SightKnown, First: first, Pair: pair}, nil
 }
 
 func normalizeHost(host string) string {

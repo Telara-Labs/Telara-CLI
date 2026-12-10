@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -12,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/discovery"
 )
 
 func TestServe_BlockedConnectDoesNotDialAndForwardsAMediatedCall(t *testing.T) {
@@ -415,5 +418,254 @@ func TestServe_ProfileWaitChangesTheFailModeAndABadWaitDoesNot(t *testing.T) {
 	}
 	if post() != 200 || hits != 2 {
 		t.Fatalf("bad wait changed the mode, hits %d", hits)
+	}
+}
+
+func TestServe_KnownHostIsObservedAndUnknownHostIsUnseen(t *testing.T) {
+	echo, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echo.Close()
+	go func() {
+		for {
+			c, err := echo.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+				buf := make([]byte, 32)
+				n, _ := c.Read(buf)
+				if string(buf[:n]) == "hi" {
+					_, _ = io.WriteString(c, "pong")
+				}
+			}(c)
+		}
+	}()
+	store, err := OpenObservedStore(filepath.Join(t.TempDir(), "observed.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dialed atomic.Int32
+	now := time.Date(2026, 12, 9, 5, 0, 0, 0, time.UTC)
+	proxy := &Proxy{
+		ServiceUID: 501,
+		Peer:       func(net.Conn) (int, error) { return 501, nil },
+		Profile: func() Profile {
+			profile := DefaultProfile()
+			profile.KnownAIDestinations = []string{"api.openai.com", "api.moonshot.cn"}
+			profile.BlockedDestinations = []string{"*.moonshot.cn"}
+			return profile
+		},
+		Resolve: func(string) ([]net.IP, error) { return []net.IP{net.ParseIP("1.1.1.1")}, nil },
+		Dial: func(_ context.Context, _, addr string) (net.Conn, error) {
+			dialed.Add(1)
+			if addr != "1.1.1.1:443" {
+				return nil, fmt.Errorf("dialed %s", addr)
+			}
+			return net.Dial("tcp", echo.Addr().String())
+		},
+		Identity: func() (string, string, string, error) {
+			return "sha256:abc", "path_hash", "claude-code", nil
+		},
+		Observations:    store,
+		InstallationKey: "device-1",
+		ReportUpload:    func([]discovery.DiscoveryReport) error { return nil },
+		Now:             func() time.Time { return now },
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ln, err := listenCapture(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go proxy.Serve(ctx, ln)
+
+	status, body := readConnect(t, ln.Addr().String(), "example.com:443", "")
+	if status != 200 || dialed.Load() != 1 {
+		t.Fatalf("unseen status %d body %s dials %d", status, body, dialed.Load())
+	}
+	if unseen := proxy.Unseen(); len(unseen) != 1 || unseen[0] != "example.com" {
+		t.Fatalf("unseen %v", unseen)
+	}
+	if obs, _, _ := store.Snapshot(); len(obs) != 0 {
+		t.Fatalf("unseen host stored %+v", obs)
+	}
+
+	status, body = readConnect(t, ln.Addr().String(), "api.moonshot.cn:443", "")
+	if status != 403 || body != `{"error":{"code":"destination_blocked"}}` || dialed.Load() != 1 {
+		t.Fatalf("blocked status %d body %s dials %d", status, body, dialed.Load())
+	}
+	blocked := waitObservation(t, store, "api.moonshot.cn")
+	if blocked.Blocked != 1 || blocked.Connections != 1 || blocked.Bytes != 0 {
+		t.Fatalf("%+v", blocked)
+	}
+
+	status, body = readConnect(t, ln.Addr().String(), "api.openai.com:443", "hi")
+	if status != 200 || body != "pong" || dialed.Load() != 2 {
+		t.Fatalf("known status %d body %s dials %d", status, body, dialed.Load())
+	}
+	known := waitObservation(t, store, "api.openai.com")
+	if known.Connections != 1 || known.ProcessIdentity != "sha256:abc" || known.Blocked != 0 {
+		t.Fatalf("%+v", known)
+	}
+	sight, flush := store.ReportArmed()
+	if !sight || !flush {
+		t.Fatalf("sight %v flush %v", sight, flush)
+	}
+	status, body = readConnect(t, ln.Addr().String(), "api.openai.com:443", "hi")
+	if status != 200 || body != "pong" {
+		t.Fatalf("repeat status %d body %s", status, body)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		known = waitObservation(t, store, "api.openai.com")
+		if known.Connections == 2 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if known.Connections != 2 {
+		t.Fatalf("%+v", known)
+	}
+	sightAgain, _ := store.ReportArmed()
+	if !sightAgain {
+		t.Fatal("the first-sight timer was not armed")
+	}
+	obs, _, _ := store.Snapshot()
+	reports, err := BuildReports(discovery.CollectorIdentity{InstallationKey: "device-1", CollectorKind: "capture_proxy"}, "2026-12-09", obs, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(reports)
+	if strings.Contains(string(raw), "example.com") || strings.Contains(string(raw), "moonshot") || strings.Contains(string(raw), "hi") || strings.Contains(string(raw), "pong") {
+		t.Fatalf("report named an unseen host, a blocked-only host, or tunnel bytes: %s", raw)
+	}
+	if len(reports) != 1 || len(reports[0].ResourceAssertions) != 1 || reports[0].ResourceAssertions[0].EndpointHost != "api.openai.com" || reports[0].Scopes[0].CollectionStatus != discovery.WireCollectionPartial {
+		t.Fatalf("%s", raw)
+	}
+}
+
+func TestServe_KnownHostWithoutAStoreOrIdentityIsRefused(t *testing.T) {
+	var dialed atomic.Int32
+	proxy := &Proxy{
+		ServiceUID: 501,
+		Peer:       func(net.Conn) (int, error) { return 501, nil },
+		Profile: func() Profile {
+			profile := DefaultProfile()
+			profile.KnownAIDestinations = []string{"api.openai.com"}
+			return profile
+		},
+		Resolve: func(string) ([]net.IP, error) { return []net.IP{net.ParseIP("1.1.1.1")}, nil },
+		Dial: func(context.Context, string, string) (net.Conn, error) {
+			dialed.Add(1)
+			return nil, io.EOF
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ln, err := listenCapture(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go proxy.Serve(ctx, ln)
+	status, body := readConnect(t, ln.Addr().String(), "api.openai.com:443", "")
+	if status != 503 || body != "capture observation store is not configured\n" || dialed.Load() != 0 {
+		t.Fatalf("status %d body %q dials %d", status, body, dialed.Load())
+	}
+	if errs := proxy.ClassifyErrors(); len(errs) != 1 || errs[0] != "capture observation store is not configured" {
+		t.Fatalf("%v", errs)
+	}
+
+	store, err := OpenObservedStore(filepath.Join(t.TempDir(), "observed.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy.Observations = store
+	status, body = readConnect(t, ln.Addr().String(), "api.openai.com:443", "")
+	if status != 503 || body != "capture observation has no process identity\n" || dialed.Load() != 0 {
+		t.Fatalf("status %d body %q dials %d", status, body, dialed.Load())
+	}
+	if obs, _, _ := store.Snapshot(); len(obs) != 0 {
+		t.Fatalf("refused host stored %+v", obs)
+	}
+}
+
+func TestPrepareSight_UnseenListRefusesTheNextHost(t *testing.T) {
+	proxy := &Proxy{Profile: func() Profile {
+		profile := DefaultProfile()
+		profile.KnownAIDestinations = []string{"api.openai.com"}
+		return profile
+	}}
+	for i := 0; i < maxUnseenHosts; i++ {
+		host := fmt.Sprintf("h%d.example", i)
+		sight, err := proxy.prepareSight(host, 443)
+		if err != nil || sight.Sight != SightUnseen {
+			t.Fatalf("%s %v %+v", host, err, sight)
+		}
+	}
+	sight, err := proxy.prepareSight("overflow.example", 443)
+	if err != nil || sight.Sight != SightUnseen || len(proxy.Unseen()) != maxUnseenHosts {
+		t.Fatalf("%v %+v %d", err, sight, len(proxy.Unseen()))
+	}
+	if errs := proxy.ClassifyErrors(); len(errs) != 1 || errs[0] != "unseen host list is full" {
+		t.Fatalf("%v", errs)
+	}
+}
+
+func readConnect(t *testing.T, addr, target, payload string) (int, string) {
+	t.Helper()
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.WriteString(conn, "CONNECT "+target+" HTTP/1.1\r\nHost: "+target+"\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(reader, &http.Request{Method: http.MethodConnect})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return resp.StatusCode, string(body)
+	}
+	resp.Body.Close()
+	if payload == "" {
+		return resp.StatusCode, ""
+	}
+	if _, err := io.WriteString(conn, payload); err != nil {
+		t.Fatal(err)
+	}
+	if tcp, ok := conn.(*net.TCPConn); ok {
+		_ = tcp.CloseWrite()
+	}
+	reply, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, string(reply)
+}
+
+func waitObservation(t *testing.T, store *ObservedStore, host string) Observation {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		obs, _, _ := store.Snapshot()
+		for _, item := range obs {
+			if item.Host == host {
+				return item
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s was not observed: %+v", host, obs)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

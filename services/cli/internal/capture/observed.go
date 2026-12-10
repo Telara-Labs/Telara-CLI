@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 	"time"
 )
 
@@ -51,6 +52,7 @@ type ObservedStore struct {
 	overflow     bool
 	observations map[string]Observation
 	reports      reportArm
+	mu           sync.Mutex
 }
 
 type observedFile struct {
@@ -92,6 +94,8 @@ func OpenObservedStore(path string) (*ObservedStore, error) {
 // is true. A new pair after the daily cap returns ErrOverflow and leaves the
 // stored pairs unchanged. A repeat of a stored pair still updates its counters.
 func (s *ObservedStore) Record(p Pair, bytes int64, blocked bool, now time.Time) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if stringsContainPath(p.Host) {
 		return false, fmt.Errorf("capture observation host %q contains a path", p.Host)
 	}
@@ -142,6 +146,12 @@ func (s *ObservedStore) Record(p Pair, bytes int64, blocked bool, now time.Time)
 // Snapshot returns the stored observations. Dropped is the number of new
 // pairs refused today. Overflow is true when that number is not zero.
 func (s *ObservedStore) Snapshot() (obs []Observation, dropped int, overflow bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.snapshot()
+}
+
+func (s *ObservedStore) snapshot() (obs []Observation, dropped int, overflow bool) {
 	obs = make([]Observation, 0, len(s.observations))
 	for _, item := range s.observations {
 		obs = append(obs, item)
@@ -155,11 +165,22 @@ func (s *ObservedStore) Snapshot() (obs []Observation, dropped int, overflow boo
 	return obs, s.dropped, s.overflow
 }
 
+// ReportArmed reports whether the first-sight timer and the daily flush are
+// waiting. A second sight does not arm a second timer.
+func (s *ObservedStore) ReportArmed() (sight bool, flush bool) {
+	if s == nil {
+		return false, false
+	}
+	s.reports.mu.Lock()
+	defer s.reports.mu.Unlock()
+	return s.reports.sightArmed, s.reports.flushArmed
+}
+
 func (s *ObservedStore) save() error {
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return err
 	}
-	obs, _, _ := s.Snapshot()
+	obs, _, _ := s.snapshot()
 	body, err := json.Marshal(observedFile{
 		Day: s.day, Accepted: s.accepted, Dropped: s.dropped, Overflow: s.overflow, Observations: obs,
 	})

@@ -92,3 +92,25 @@ func walkFields(t *testing.T, typ reflect.Type, seen map[reflect.Type]bool) {
 		walkFields(t, typ.Field(i).Type, seen)
 	}
 }
+
+func TestBuildReports_BlockedOnlyIsNotAnUnmediatedAssertion(t *testing.T) {
+	when := time.Date(2026, 12, 9, 4, 0, 0, 0, time.UTC)
+	obs := []Observation{
+		{Pair: Pair{Host: "api.moonshot.cn", Port: 443, ProcessIdentity: "sha256:abc"}, FirstSeen: when, LastSeen: when, Connections: 1, Blocked: 1},
+		{Pair: Pair{Host: "api.openai.com", Port: 443, ProcessIdentity: "sha256:abc"}, FirstSeen: when, LastSeen: when, Connections: 2, Blocked: 1, Bytes: 40},
+	}
+	reports, err := BuildReports(discovery.CollectorIdentity{InstallationKey: "device-1", CollectorKind: "capture_proxy"}, "2026-12-09", obs, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reports) != 1 || len(reports[0].ResourceAssertions) != 1 {
+		t.Fatalf("%+v", reports)
+	}
+	got := reports[0].ResourceAssertions[0]
+	if got.EndpointHost != "api.openai.com" || got.ControlState != discovery.WireControlDiscoveredUnmediated {
+		t.Fatalf("%+v", got)
+	}
+	if reports[0].Scopes[0].CollectionStatus != discovery.WireCollectionPartial {
+		t.Fatalf("%+v", reports[0].Scopes[0])
+	}
+}
