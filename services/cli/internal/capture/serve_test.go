@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -243,5 +244,125 @@ func TestServe_PermittedConnectDialsTheResolvedAddress(t *testing.T) {
 	raw, _ := json.Marshal(proxy.Events())
 	if strings.Contains(string(raw), payload) || strings.Contains(string(raw), "pong") {
 		t.Fatalf("event stored tunnel bytes %s", raw)
+	}
+}
+
+func TestServe_PastTheDeadlineRefusesUntilContact(t *testing.T) {
+	var hits int
+	api := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits++ })}
+	apiLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer api.Close()
+	go api.Serve(apiLn)
+	start := time.Unix(1_000, 0).UTC()
+	limit := 600 * time.Second
+	var n atomic.Int32
+	stamps := []time.Time{start, start.Add(limit), start.Add(limit)}
+	proxy := &Proxy{
+		APIURL:     "http://" + apiLn.Addr().String(),
+		ServiceUID: 501,
+		Peer:       func(net.Conn) (int, error) { return 501, nil },
+		Profile:    func() Profile { return DefaultProfile() },
+		Now: func() time.Time {
+			i := int(n.Add(1)) - 1
+			if i >= len(stamps) {
+				return stamps[len(stamps)-1]
+			}
+			return stamps[i]
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ln, err := listenCapture(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go proxy.Serve(ctx, ln)
+	post := func() (int, string) {
+		t.Helper()
+		resp, err := http.Post("http://"+ln.Addr().String()+"/mediated/v1/messages", "application/json", strings.NewReader("{}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return resp.StatusCode, string(body)
+	}
+	if status, _ := post(); status != 200 || hits != 1 {
+		t.Fatalf("first status %d hits %d", status, hits)
+	}
+	status, body := post()
+	if status != 503 || body != `{"error":{"code":"telara_unreachable"}}` || hits != 1 {
+		t.Fatalf("deadline status %d body %s hits %d", status, body, hits)
+	}
+	proxy.noteContact(start.Add(limit))
+	if status, _ := post(); status != 200 || hits != 2 {
+		t.Fatalf("reset status %d hits %d", status, hits)
+	}
+}
+
+func TestServe_BypassFileUploadsOnTheNextContact(t *testing.T) {
+	var hits int
+	api := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusOK)
+	})}
+	apiLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer api.Close()
+	go api.Serve(apiLn)
+	path := filepath.Join(t.TempDir(), "bypass.json")
+	reachable := false
+	var uploaded []BypassRecord
+	proxy := &Proxy{
+		APIURL:     "http://" + apiLn.Addr().String(),
+		ServiceUID: 501,
+		Peer:       func(net.Conn) (int, error) { return 501, nil },
+		BypassPath: path,
+		Reachable:  func() bool { return reachable },
+		Profile: func() Profile {
+			profile := DefaultProfile()
+			profile.FailMode["llm"] = FailOpen
+			return profile
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ln, err := listenCapture(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go proxy.Serve(ctx, ln)
+	first, err := http.Post("http://"+ln.Addr().String()+"/mediated/v1/messages", "application/json", strings.NewReader("secret prompt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(first.Body)
+	first.Body.Close()
+	if first.StatusCode != 200 || hits != 1 {
+		t.Fatalf("open status %d hits %d", first.StatusCode, hits)
+	}
+	kept, err := readBypassFile(path)
+	if err != nil || len(kept) != 1 || strings.Contains(kept[0].Dest, "secret") {
+		t.Fatalf("%+v %v", kept, err)
+	}
+	reachable = true
+	proxy.Upload = func(records []BypassRecord) error {
+		uploaded = records
+		return nil
+	}
+	second, err := http.Post("http://"+ln.Addr().String()+"/mediated/v1/messages", "application/json", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(second.Body)
+	second.Body.Close()
+	left, err := readBypassFile(path)
+	if second.StatusCode != 200 || hits != 2 || len(uploaded) != 1 || len(left) != 0 || err != nil {
+		t.Fatalf("status %d hits %d uploaded %d left %d err %v", second.StatusCode, hits, len(uploaded), len(left), err)
 	}
 }

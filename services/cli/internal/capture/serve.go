@@ -24,9 +24,15 @@ type Proxy struct {
 	Dial       func(context.Context, string, string) (net.Conn, error)
 	Reachable  func() bool
 	Now        func() time.Time
+	BypassPath string
+	Upload     func([]BypassRecord) error
 
 	mu     sync.Mutex
 	queue  offlineQueue
+	clock  contactClock
+	timer  *time.Timer
+	gen    int
+	loaded bool
 	events []Event
 }
 
@@ -45,6 +51,11 @@ func (p *Proxy) Serve(ctx context.Context, ln net.Listener) error {
 	srv := &http.Server{Handler: p}
 	go func() {
 		<-ctx.Done()
+		p.mu.Lock()
+		if p.timer != nil {
+			p.timer.Stop()
+		}
+		p.mu.Unlock()
 		srv.Close()
 	}()
 	err := srv.Serve(&admitListener{Listener: ln, proxy: p})
@@ -118,36 +129,123 @@ func (p *Proxy) serveConnect(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Proxy) serveForward(w http.ResponseWriter, r *http.Request) {
+	now := p.now()
 	class, ok := routeClass(r.URL.Path)
 	if !ok {
 		http.Error(w, fmt.Sprintf("capture path %s is not forwarded", r.URL.Path), http.StatusNotFound)
+		return
+	}
+	if err := p.loadBypass(); err != nil {
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
 	reachable := true
 	if p.Reachable != nil {
 		reachable = p.Reachable()
 	}
+	if reachable && p.contactOffline(now) {
+		reachable = false
+	}
 	if !reachable {
 		p.mu.Lock()
 		decision := p.queue.decide(class, p.profile().Mode(class), false)
 		p.mu.Unlock()
+		if decision.Bypass {
+			if err := p.rememberBypass(BypassRecord{Class: class, Dest: r.URL.Path, At: now, Bytes: r.ContentLength}); err != nil {
+				http.Error(w, err.Error(), http.StatusServiceUnavailable)
+				return
+			}
+		}
 		if !decision.Forward {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = io.WriteString(w, `{"error":{"code":"telara_unreachable"}}`)
-			p.record(Event{Time: p.now(), Class: class, Dest: r.URL.Path, Status: http.StatusServiceUnavailable})
+			p.record(Event{Time: now, Class: class, Dest: r.URL.Path, Status: http.StatusServiceUnavailable})
 			return
 		}
 	}
 	noted := &notedWriter{ResponseWriter: w}
-	event, err := forwardOnce(p.now(), p.APIURL, r, p.MCPKey, noted)
+	event, err := forwardOnce(now, p.APIURL, r, p.MCPKey, noted)
 	if err != nil {
 		if !noted.wrote {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 		}
 		return
 	}
+	p.noteContact(now)
+	_ = p.flushBypasses()
 	p.record(event)
+}
+
+func (p *Proxy) contactOffline(now time.Time) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.clock.Offline(now)
+}
+
+func (p *Proxy) noteContact(now time.Time) {
+	limit := time.Duration(p.profile().MaxOfflineSeconds) * time.Second
+	if limit <= 0 {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.clock.Note(now, limit)
+	if p.timer != nil {
+		p.timer.Stop()
+	}
+	p.gen++
+	gen := p.gen
+	// poll-exception: none, deadline computed from the last contact, one timer
+	p.timer = time.AfterFunc(limit, func() {
+		p.mu.Lock()
+		if p.gen == gen {
+			p.clock.fired = true
+		}
+		p.mu.Unlock()
+	})
+}
+
+func (p *Proxy) loadBypass() error {
+	if p.BypassPath == "" {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.loaded {
+		return nil
+	}
+	records, err := readBypassFile(p.BypassPath)
+	if err != nil {
+		return err
+	}
+	p.queue.pending = len(records)
+	if len(records) >= offlineQueueCap {
+		p.queue.closed = map[string]bool{"llm": true, "mcp": true, "other": true}
+	}
+	p.loaded = true
+	return nil
+}
+
+func (p *Proxy) rememberBypass(record BypassRecord) error {
+	if p.BypassPath == "" {
+		return nil
+	}
+	return appendBypass(p.BypassPath, record)
+}
+
+func (p *Proxy) flushBypasses() error {
+	if p.BypassPath == "" || p.Upload == nil {
+		return nil
+	}
+	if err := flushBypassFile(p.BypassPath, p.Upload); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	p.queue.pending = 0
+	p.queue.closed = map[string]bool{}
+	p.mu.Unlock()
+	return nil
 }
 
 func (p *Proxy) profile() Profile {
