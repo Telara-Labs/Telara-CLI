@@ -28,3 +28,19 @@ func (c *Client) ValidateToken(ctx context.Context) (*WhoamiResponse, error) {
 func (c *Client) RevokeToken(ctx context.Context) error {
 	return c.do(ctx, "DELETE", "/v1/cli/auth/token", nil, nil)
 }
+
+// MCPSession is the reply from POST /v1/mcp/session.
+type MCPSession struct {
+	SessionToken string `json:"session_token"`
+	ExpiresAt    int64  `json:"expires_at"`
+}
+
+// ExchangeWorkloadToken posts the client's bearer (a workload JWT) to
+// /v1/mcp/session and returns the minted session (TENG-4313).
+func (c *Client) ExchangeWorkloadToken(ctx context.Context) (*MCPSession, error) {
+	var out MCPSession
+	if err := c.do(ctx, "POST", "/v1/mcp/session", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

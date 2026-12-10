@@ -1,0 +1,158 @@
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/spf13/cobra"
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/config"
+)
+
+func sessionTestCmd(stdin string) (*cobra.Command, *bytes.Buffer) {
+	cmd := &cobra.Command{Use: "session"}
+	cmd.Flags().String("audience", "", "")
+	cmd.Flags().Bool("github-actions", false, "")
+	cmd.Flags().String("token-file", "", "")
+	cmd.Flags().Bool("token-stdin", false, "")
+	cmd.SetIn(strings.NewReader(stdin))
+	out := &bytes.Buffer{}
+	cmd.SetOut(out)
+	cmd.SetErr(out)
+	return cmd, out
+}
+
+func setSessionFlags(t *testing.T, cmd *cobra.Command, pairs ...string) {
+	t.Helper()
+	for i := 0; i+1 < len(pairs); i += 2 {
+		requireNoErr(t, cmd.Flags().Set(pairs[i], pairs[i+1]))
+	}
+}
+
+func requireNoErr(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("set flag: %v", err)
+	}
+}
+
+func TestMCPSession_RequiresOneSource(t *testing.T) {
+	cmd, _ := sessionTestCmd("")
+	setSessionFlags(t, cmd, "audience", "telara:0123456789abcdef0123456789abcdef")
+	if err := runMCPSession(cmd, nil); err == nil || !strings.Contains(err.Error(), "exactly one token source") {
+		t.Fatalf("no source: err = %v", err)
+	}
+
+	cmd, _ = sessionTestCmd("tok")
+	setSessionFlags(t, cmd,
+		"audience", "telara:0123456789abcdef0123456789abcdef",
+		"token-file", "some/path", "token-stdin", "true")
+	if err := runMCPSession(cmd, nil); err == nil || !strings.Contains(err.Error(), "exactly one token source") {
+		t.Fatalf("two sources: err = %v", err)
+	}
+}
+
+func TestMCPSession_AudiencePrefix(t *testing.T) {
+	cmd, _ := sessionTestCmd("")
+	setSessionFlags(t, cmd, "audience", "someone-else", "token-file", "some/path")
+	if err := runMCPSession(cmd, nil); err == nil || !strings.Contains(err.Error(), "--audience must start with telara:") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestMCPSession_GitHubActionsRequest(t *testing.T) {
+	var gotAuth, gotAudience string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotAudience = r.URL.Query().Get("audience")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"value":"gh-workload-token"}`))
+	}))
+	defer srv.Close()
+
+	token, err := fetchGitHubActionsToken(context.Background(), srv.URL+"?api-version=2.0", "request-token", "telara:abc", srv.Client())
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if token != "gh-workload-token" {
+		t.Fatalf("token = %q", token)
+	}
+	if gotAuth != "bearer request-token" {
+		t.Fatalf("authorization = %q", gotAuth)
+	}
+	if gotAudience != "telara:abc" {
+		t.Fatalf("audience query = %q", gotAudience)
+	}
+}
+
+func TestMCPSession_GitHubActionsNeedsRunnerVars(t *testing.T) {
+	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "")
+	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "")
+	cmd, _ := sessionTestCmd("")
+	setSessionFlags(t, cmd, "audience", "telara:abc", "github-actions", "true")
+	if err := runMCPSession(cmd, nil); err == nil || !strings.Contains(err.Error(), "id-token: write") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestMCPSession_TokenFileTrimmed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(path, []byte("  padded-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	token, err := readWorkloadTokenFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token != "padded-token" {
+		t.Fatalf("token = %q", token)
+	}
+}
+
+func TestMCPSession_ExchangeEndToEnd(t *testing.T) {
+	var gotAuth, gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"session_token":"sess-1","expires_at":1796745600}`))
+	}))
+	defer srv.Close()
+
+	previousPrefs := prefs
+	prefs = &config.Prefs{APIURL: srv.URL}
+	defer func() { prefs = previousPrefs }()
+
+	path := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(path, []byte("workload-jwt\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd, out := sessionTestCmd("")
+	cmd.SetContext(context.Background())
+	setSessionFlags(t, cmd, "audience", "telara:abc", "token-file", path)
+	if err := runMCPSession(cmd, nil); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if gotPath != "/v1/mcp/session" {
+		t.Fatalf("path = %q", gotPath)
+	}
+	if gotAuth != "Bearer workload-jwt" {
+		t.Fatalf("authorization = %q", gotAuth)
+	}
+	var decoded struct {
+		SessionToken string `json:"session_token"`
+		ExpiresAt    int64  `json:"expires_at"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &decoded); err != nil {
+		t.Fatalf("output %q: %v", out.String(), err)
+	}
+	if decoded.SessionToken != "sess-1" || decoded.ExpiresAt != 1796745600 {
+		t.Fatalf("decoded = %+v", decoded)
+	}
+}

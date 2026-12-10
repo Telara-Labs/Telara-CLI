@@ -153,6 +153,6 @@ func init() {
 	mcpStdioCmd.Flags().String("endpoint", "", "Override the MCP endpoint (defaults to the configured API URL)")
 	mcpStdioCmd.Flags().String("key-file", "", "Read the MCP API key from this file instead of the stored credentials")
 
-	mcpCmd.AddCommand(mcpStdioCmd, mcpSetKeyCmd)
+	mcpCmd.AddCommand(mcpStdioCmd, mcpSetKeyCmd, mcpSessionCmd)
 	rootCmd.AddCommand(mcpCmd)
 }

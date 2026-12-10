@@ -1,0 +1,65 @@
+name: OIDC exchange proof
+
+# TENG-4313 live receipt: exchange a real GitHub Actions ID token for a
+# Telara MCP session, then prove the same token cannot be spent twice.
+# Manual only. The raw workload token is never uploaded as an artifact.
+
+on:
+  workflow_dispatch:
+    inputs:
+      audience:
+        description: "Telara workload audience, for example telara:<tenant_id>"
+        required: true
+      api_url:
+        description: "Telara API base URL"
+        required: false
+        default: "https://api.telara.dev"
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  exchange:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.27.4"
+          cache-dependency-path: services/cli/go.sum
+
+      - name: Build telara CLI
+        run: cd services/cli && go build -o "${RUNNER_TEMP}/telara" ./cmd/server
+
+      - name: Exchange workload token for a session
+        run: |
+          "${RUNNER_TEMP}/telara" mcp session --github-actions --audience "${{ inputs.audience }}" \
+            --api-url "${{ inputs.api_url }}" > "${RUNNER_TEMP}/session.json"
+          cat "${RUNNER_TEMP}/session.json"
+
+      - name: Keep only the session expiry as proof
+        run: |
+          sed -n 's/.*"expires_at":\([0-9]*\).*/\1/p' "${RUNNER_TEMP}/session.json" > "${RUNNER_TEMP}/expires_at.txt"
+          test -s "${RUNNER_TEMP}/expires_at.txt"
+          rm -f "${RUNNER_TEMP}/session.json"
+
+      - name: Upload the session expiry
+        uses: actions/upload-artifact@v4
+        with:
+          name: oidc-exchange-proof
+          path: ${{ runner.temp }}/expires_at.txt
+
+      - name: A second presentation of one token is refused
+        run: |
+          token_url="${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${{ inputs.audience }}"
+          raw_token="$(curl -s -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" "${token_url}" | sed -n 's/.*"value":"\([^"]*\)".*/\1/p')"
+          test -n "${raw_token}"
+          code="$(curl -s -o "${RUNNER_TEMP}/second.json" -w '%{http_code}' \
+            -X POST -H "Authorization: Bearer ${raw_token}" \
+            "${{ inputs.api_url }}/v1/mcp/session")"
+          cat "${RUNNER_TEMP}/second.json"
+          test "${code}" = "401"
