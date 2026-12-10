@@ -46,6 +46,9 @@ type Proxy struct {
 	// TrustRoots is the device trust store. It is used when the profile asks
 	// for a trust check. The root is selected by ca_serial.
 	TrustRoots func() ([]*x509.Certificate, error)
+	// IssuerKnown reports a leaf issuer this release treats as the provider's
+	// own. Nil uses PublicIssuer.
+	IssuerKnown func(string) bool
 
 	mu              sync.Mutex
 	profileMu       sync.RWMutex
@@ -55,6 +58,7 @@ type Proxy struct {
 	gen             int
 	loaded          bool
 	events          []Event
+	inspections     map[string]Inspection
 	unseen          []string
 	classifyErr     []string
 	classifyDropped int
@@ -143,15 +147,15 @@ func (p *Proxy) serveConnect(w http.ResponseWriter, r *http.Request) {
 		p.serveIntercept(w, r, host, sight)
 		return
 	}
-	dial := p.Dial
-	if dial == nil {
-		dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, network, addr)
-		}
-	}
-	upstream, err := dial(r.Context(), "tcp", addr)
+	upstream, err := p.dialUpstream(r.Context(), host, port, addr)
 	if err != nil {
+		if untrusted(err) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = io.WriteString(w, upstreamUntrustedBody)
+			p.record(Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusBadGateway, InspectedBy: host})
+			return
+		}
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -182,7 +186,14 @@ func (p *Proxy) serveConnect(w http.ResponseWriter, r *http.Request) {
 	toClient, _ = io.Copy(client, upstream)
 	wg.Wait()
 	p.finishSight(sight, toUp+toClient, false)
-	p.record(Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusOK, Bytes: toUp + toClient})
+	event := Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusOK, Bytes: toUp + toClient}
+	if p.profile().SWG.Mode == "chain" {
+		event.UpstreamProxy = p.profile().SWG.UpstreamProxy
+	}
+	if row, ok := p.inspection(host); ok {
+		event.InspectedBy = row.Issuer
+	}
+	p.record(event)
 }
 
 func (p *Proxy) serveForward(w http.ResponseWriter, r *http.Request) {
@@ -223,8 +234,15 @@ func (p *Proxy) serveForward(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	noted := &notedWriter{ResponseWriter: w}
-	event, err := forwardOnce(now, p.APIURL, r, p.MCPKey, noted)
+	event, err := p.forward(now, p.APIURL, r, noted)
 	if err != nil {
+		if !noted.wrote && untrusted(err) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = io.WriteString(w, upstreamUntrustedBody)
+			p.record(Event{Time: now, Class: class, Dest: r.URL.Path, Status: http.StatusBadGateway, InspectedBy: issuerFrom(err)})
+			return
+		}
 		if !noted.wrote {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 		}
@@ -354,7 +372,10 @@ func (p *Proxy) intercepts(host string) bool {
 		}
 		hosts = p.Intercept.Hosts()
 	}
-	return tlsterm.RefuseSNI(host, hosts) == nil
+	if tlsterm.RefuseSNI(host, hosts) != nil {
+		return false
+	}
+	return !p.heldForGateway(host)
 }
 
 func metadataHost(host string, patterns []string) bool {
@@ -366,6 +387,84 @@ func metadataHost(host string, patterns []string) bool {
 		hosts[strings.ToLower(strings.TrimSpace(pattern))] = struct{}{}
 	}
 	return tlsterm.RefuseSNI(host, hosts) == nil
+}
+
+func (p *Proxy) dialUpstream(ctx context.Context, host string, port int, resolved string) (net.Conn, error) {
+	if p.profile().SWG.Mode == "chain" {
+		return DialExplicit(ctx, p.profile().SWG.UpstreamProxy, net.JoinHostPort(host, strconv.Itoa(port)), p.Dial)
+	}
+	dial := p.Dial
+	if dial == nil {
+		dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, network, addr)
+		}
+	}
+	return dial(ctx, "tcp", resolved)
+}
+
+func (p *Proxy) forward(now time.Time, base string, req *http.Request, dst http.ResponseWriter) (Event, error) {
+	return forwardWith(now, base, req, p.MCPKey, dst, p.upstreamClient())
+}
+
+func (p *Proxy) upstreamClient() *http.Client {
+	if p.profile().SWG.Mode != "chain" {
+		return http.DefaultClient
+	}
+	proxyAddr := p.profile().SWG.UpstreamProxy
+	return &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return DialExplicit(ctx, proxyAddr, addr, p.Dial)
+		},
+	}}
+}
+
+// Inspect reads the issuer of each intercept host once. A host whose issuer
+// is outside the public set is held off interception until the profile mode
+// is chain. poll-exception: (a) the web gateway has no push. One pass when
+// the caller applies the profile. No ticker.
+func (p *Proxy) Inspect(ctx context.Context) error {
+	hosts := append([]string(nil), p.profile().Intercept...)
+	known := p.IssuerKnown
+	dial := p.Dial
+	if p.profile().SWG.Mode == "chain" {
+		proxyAddr := p.profile().SWG.UpstreamProxy
+		base := p.Dial
+		dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return DialExplicit(ctx, proxyAddr, addr, base)
+		}
+	}
+	rows, err := Detect(ctx, hosts, dial, known)
+	if len(rows) > 0 {
+		p.mu.Lock()
+		if p.inspections == nil {
+			p.inspections = map[string]Inspection{}
+		}
+		for _, row := range rows {
+			p.inspections[strings.ToLower(strings.TrimSpace(row.Host))] = row
+		}
+		p.mu.Unlock()
+	}
+	return err
+}
+
+func (p *Proxy) inspection(host string) (Inspection, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	row, ok := p.inspections[strings.ToLower(strings.TrimSpace(host))]
+	return row, ok
+}
+
+func (p *Proxy) heldForGateway(host string) bool {
+	mode := p.profile().SWG.Mode
+	if mode == "chain" {
+		return false
+	}
+	row, ok := p.inspection(host)
+	if mode == "bypass_only" {
+		return !ok || row.Issuer == "" || !row.Known
+	}
+	return ok && row.Issuer != "" && !row.Known
 }
 
 func (p *Proxy) trustReady() error {
@@ -447,8 +546,13 @@ func (p *Proxy) serveIntercept(w http.ResponseWriter, r *http.Request, host stri
 		return
 	}
 	dst := &connResponse{conn: plain, header: make(http.Header)}
-	event, err := forwardOnce(p.now(), p.APIURL, req, p.MCPKey, dst)
+	event, err := p.forward(p.now(), p.APIURL, req, dst)
 	if err != nil {
+		if !dst.wrote && untrusted(err) {
+			_, _ = fmt.Fprintf(plain, "HTTP/1.1 502 Bad Gateway\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(upstreamUntrustedBody), upstreamUntrustedBody)
+			p.record(Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusBadGateway})
+			return
+		}
 		if !dst.wrote {
 			_, _ = fmt.Fprintf(plain, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: %d\r\n\r\n%s", len(err.Error()), err.Error())
 		}

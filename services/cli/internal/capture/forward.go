@@ -21,13 +21,15 @@ func refuseOversize(n int64) error {
 // Event is one captured call. It has no field for a prompt, a tool argument,
 // or a response body. Bytes is a count.
 type Event struct {
-	Time     time.Time
-	Class    string
-	Dest     string
-	Status   int
-	Bytes    int64
-	Caller   recordedCaller
-	Bypassed bool
+	Time          time.Time
+	Class         string
+	Dest          string
+	Status        int
+	Bytes         int64
+	Caller        recordedCaller
+	Bypassed      bool
+	UpstreamProxy string
+	InspectedBy   string
 }
 
 // recordedCaller is the proven identity kept with an event. It stores the

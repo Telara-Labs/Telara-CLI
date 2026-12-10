@@ -27,6 +27,10 @@ func routeClass(path string) (string, bool) {
 // copied upstream and is not stored on the event. dst receives the upstream
 // status and body when it is set. The body is still not stored on the event.
 func forwardOnce(now time.Time, base string, req *http.Request, mcpKey string, dst http.ResponseWriter) (Event, error) {
+	return forwardWith(now, base, req, mcpKey, dst, http.DefaultClient)
+}
+
+func forwardWith(now time.Time, base string, req *http.Request, mcpKey string, dst http.ResponseWriter, client *http.Client) (Event, error) {
 	class, ok := routeClass(req.URL.Path)
 	if !ok {
 		return Event{}, fmt.Errorf("capture path %s is not forwarded", req.URL.Path)
@@ -47,7 +51,10 @@ func forwardOnce(now time.Time, base string, req *http.Request, mcpKey string, d
 	if sent := req.Header.Get("X-Telara-Api-Key"); sent != "" {
 		upstream.Header.Set("X-Telara-Api-Key", sent)
 	}
-	resp, err := http.DefaultClient.Do(upstream)
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(upstream)
 	if err != nil {
 		return Event{}, err
 	}

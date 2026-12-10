@@ -936,6 +936,202 @@ func TestServe_UnlistedConnectStaysATunnel(t *testing.T) {
 	}
 }
 
+func TestServe_ChainUsesTheExplicitProxy(t *testing.T) {
+	explicit, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer explicit.Close()
+	var connectTarget string
+	go func() {
+		conn, err := explicit.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		reader := bufio.NewReader(conn)
+		line, _ := reader.ReadString('\n')
+		connectTarget = strings.TrimSpace(line)
+		for {
+			extra, _ := reader.ReadString('\n')
+			if extra == "\r\n" || extra == "\n" || extra == "" {
+				break
+			}
+		}
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n")
+		_, _ = io.WriteString(conn, "tunneled")
+	}()
+	var dialed []string
+	proxy := &Proxy{
+		ServiceUID: 501,
+		Peer:       func(net.Conn) (int, error) { return 501, nil },
+		Resolve:    func(string) ([]net.IP, error) { return []net.IP{net.ParseIP("1.1.1.1")}, nil },
+		Profile: func() Profile {
+			profile := DefaultProfile()
+			profile.SWG.Mode = "chain"
+			profile.SWG.UpstreamProxy = explicit.Addr().String()
+			return profile
+		},
+		Dial: func(_ context.Context, _, addr string) (net.Conn, error) {
+			dialed = append(dialed, addr)
+			if addr != explicit.Addr().String() {
+				return nil, fmt.Errorf("dialed %s", addr)
+			}
+			return net.Dial("tcp", addr)
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ln, err := listenCapture(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go proxy.Serve(ctx, ln)
+	status, body := readConnect(t, ln.Addr().String(), "example.com:443", "")
+	if status != 200 || body != "" || connectTarget != "CONNECT example.com:443 HTTP/1.1" {
+		t.Fatalf("status %d body %q target %q dials %v", status, body, connectTarget, dialed)
+	}
+	deadline := time.Now().Add(time.Second)
+	var events []Event
+	for {
+		events = proxy.Events()
+		if len(events) == 1 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(events) != 1 || events[0].UpstreamProxy != explicit.Addr().String() {
+		t.Fatalf("%+v", events)
+	}
+}
+
+func TestIntercepts_UnknownIssuerStaysOffUntilChainIsChosen(t *testing.T) {
+	cert := selfSigned(t, "Company Gateway")
+	tlsLn, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tlsLn.Close()
+	go func() {
+		for {
+			conn, err := tlsLn.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.(*tls.Conn).Handshake()
+			conn.Close()
+		}
+	}()
+	proxy := &Proxy{
+		Profile: func() Profile {
+			profile := DefaultProfile()
+			profile.Intercept = []string{"api.openai.com"}
+			return profile
+		},
+		Dial: func(context.Context, string, string) (net.Conn, error) {
+			return net.Dial("tcp", tlsLn.Addr().String())
+		},
+		Intercept: &tlsterm.Terminator{
+			Hosts: func() map[string]struct{} { return map[string]struct{}{"api.openai.com": {}} },
+		},
+		IssuerKnown: func(string) bool { return false },
+	}
+	if err := proxy.Inspect(context.Background()); err == nil {
+		t.Fatal("an untrusted issuer was accepted")
+	}
+	if proxy.intercepts("api.openai.com") {
+		t.Fatal("an inspected host stayed on the intercept path")
+	}
+	row, ok := proxy.inspection("api.openai.com")
+	if !ok || row.Issuer != "Company Gateway" || row.Known {
+		t.Fatalf("%+v %v", row, ok)
+	}
+	proxy.Profile = func() Profile {
+		profile := DefaultProfile()
+		profile.Intercept = []string{"api.openai.com"}
+		profile.SWG.Mode = "chain"
+		profile.SWG.UpstreamProxy = "proxy.corp.example.com:8080"
+		return profile
+	}
+	if !proxy.intercepts("api.openai.com") {
+		t.Fatal("chain mode held a host the administrator chose to send through the gateway")
+	}
+	proxy.Profile = func() Profile {
+		profile := DefaultProfile()
+		profile.Intercept = []string{"api.openai.com"}
+		profile.SWG.Mode = "bypass_only"
+		return profile
+	}
+	if proxy.intercepts("api.openai.com") {
+		t.Fatal("bypass_only intercepted a host that is not a known public issuer")
+	}
+}
+
+func TestForward_UntrustedUpstreamIs502NotBypass(t *testing.T) {
+	var hits atomic.Int32
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		hits.Add(1)
+	}))
+	defer upstream.Close()
+	explicit, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer explicit.Close()
+	go func() {
+		for {
+			conn, err := explicit.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				reader := bufio.NewReader(conn)
+				line, err := reader.ReadString('\n')
+				if err != nil {
+					return
+				}
+				var target string
+				_, _ = fmt.Sscanf(line, "CONNECT %s", &target)
+				for {
+					extra, err := reader.ReadString('\n')
+					if err != nil || extra == "\r\n" || extra == "\n" {
+						break
+					}
+				}
+				next, err := net.Dial("tcp", target)
+				if err != nil {
+					_, _ = io.WriteString(conn, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+					return
+				}
+				defer next.Close()
+				_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n")
+				go io.Copy(next, reader)
+				_, _ = io.Copy(conn, next)
+			}(conn)
+		}
+	}()
+	proxy := &Proxy{
+		APIURL: upstream.URL,
+		Profile: func() Profile {
+			profile := DefaultProfile()
+			profile.SWG.Mode = "chain"
+			profile.SWG.UpstreamProxy = explicit.Addr().String()
+			return profile
+		},
+	}
+	req := httptest.NewRequest(http.MethodPost, "http://capture/mediated/v1/messages", strings.NewReader("secret-prompt"))
+	rec := httptest.NewRecorder()
+	proxy.ServeHTTP(rec, req)
+	if rec.Code != 502 || rec.Body.String() != upstreamUntrustedBody || hits.Load() != 0 {
+		t.Fatalf("status %d body %q hits %d", rec.Code, rec.Body.String(), hits.Load())
+	}
+	events := proxy.Events()
+	if len(events) != 1 || events[0].Status != 502 || events[0].InspectedBy == "" {
+		t.Fatalf("%+v", events)
+	}
+}
+
 type prefixConn struct {
 	*bufio.Reader
 	net.Conn
