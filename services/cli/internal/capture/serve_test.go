@@ -3,17 +3,29 @@ package capture
 import (
 	"bufio"
 	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/capture/ca"
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/capture/tlsterm"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/discovery"
 )
 
@@ -668,4 +680,189 @@ func waitObservation(t *testing.T, store *ObservedStore, host string) Observatio
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+func TestServe_InterceptedConnectForwardsTheRequestAndDropsTheBody(t *testing.T) {
+	const prompt = "secret-prompt"
+	const answer = "model-answer"
+	var saw string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		saw = string(body)
+		if r.URL.Path != "/mediated/v1/messages" {
+			t.Errorf("path %s", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, answer)
+	}))
+	defer upstream.Close()
+
+	now := time.Now().UTC()
+	material, root, key := testIssuing(t, now)
+	pool := x509.NewCertPool()
+	pool.AddCert(root)
+	var dialed atomic.Int32
+	store, err := OpenObservedStore(filepath.Join(t.TempDir(), "observed.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := &Proxy{
+		APIURL:     upstream.URL,
+		ServiceUID: 501,
+		Peer:       func(net.Conn) (int, error) { return 501, nil },
+		Profile: func() Profile {
+			profile := DefaultProfile()
+			profile.KnownAIDestinations = []string{"api.anthropic.com"}
+			return profile
+		},
+		Resolve: func(string) ([]net.IP, error) { return []net.IP{net.ParseIP("1.1.1.1")}, nil },
+		Dial: func(context.Context, string, string) (net.Conn, error) {
+			dialed.Add(1)
+			return nil, io.EOF
+		},
+		Identity:     func() (string, string, string, error) { return "sha256:curl", "path_hash", "curl", nil },
+		Observations: store,
+		Intercept: &tlsterm.Terminator{
+			Hosts:    func() map[string]struct{} { return map[string]struct{}{"api.anthropic.com": {}} },
+			CA:       func() (ca.Material, *x509.Certificate, crypto.Signer, error) { return material, root, key, nil },
+			Process:  func() string { return "sha256:curl" },
+			Clock:    func() time.Time { return now },
+			Fallback: &tlsterm.Fallback{},
+			Cache:    &tlsterm.Cache{},
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ln, err := listenCapture(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go proxy.Serve(ctx, ln)
+
+	conn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.WriteString(conn, "CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(conn)
+	established, err := http.ReadResponse(reader, &http.Request{Method: http.MethodConnect})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if established.StatusCode != 200 {
+		body, _ := io.ReadAll(established.Body)
+		t.Fatalf("connect status %d %s", established.StatusCode, body)
+	}
+	tlsConn := tls.Client(prefixConn{Reader: reader, Conn: conn}, &tls.Config{
+		ServerName: "api.anthropic.com", RootCAs: pool, NextProtos: []string{"http/1.1"},
+	})
+	if err := tlsConn.Handshake(); err != nil {
+		t.Fatal(err)
+	}
+	request := "POST /mediated/v1/messages HTTP/1.1\r\nHost: api.anthropic.com\r\nContent-Length: 13\r\n\r\n" + prompt
+	if _, err := io.WriteString(tlsConn, request); err != nil {
+		t.Fatal(err)
+	}
+	got, err := http.ReadResponse(bufio.NewReader(tlsConn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(got.Body)
+	got.Body.Close()
+	if got.StatusCode != 200 || string(body) != answer || saw != prompt || dialed.Load() != 0 {
+		t.Fatalf("status %d body %q saw %q dials %d", got.StatusCode, body, saw, dialed.Load())
+	}
+	raw, _ := json.Marshal(proxy.Events())
+	fallback, _ := json.Marshal(proxy.Intercept.Fallback.Events)
+	if strings.Contains(string(raw), prompt) || strings.Contains(string(raw), answer) || strings.Contains(string(fallback), prompt) {
+		t.Fatalf("stored body events %s fallback %s", raw, fallback)
+	}
+	known := waitObservation(t, store, "api.anthropic.com")
+	if known.ProcessIdentity != "sha256:curl" || known.Connections != 1 {
+		t.Fatalf("%+v", known)
+	}
+}
+
+func TestServe_UnlistedConnectStaysATunnel(t *testing.T) {
+	echo, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echo.Close()
+	go func() {
+		c, err := echo.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _ = io.WriteString(c, "tunneled")
+	}()
+	now := time.Now().UTC()
+	material, root, key := testIssuing(t, now)
+	var dialed atomic.Int32
+	proxy := &Proxy{
+		ServiceUID: 501,
+		Peer:       func(net.Conn) (int, error) { return 501, nil },
+		Resolve:    func(string) ([]net.IP, error) { return []net.IP{net.ParseIP("1.1.1.1")}, nil },
+		Dial: func(_ context.Context, _, addr string) (net.Conn, error) {
+			dialed.Add(1)
+			if addr != "1.1.1.1:443" {
+				return nil, fmt.Errorf("dialed %s", addr)
+			}
+			return net.Dial("tcp", echo.Addr().String())
+		},
+		Intercept: &tlsterm.Terminator{
+			Hosts:   func() map[string]struct{} { return map[string]struct{}{"api.anthropic.com": {}} },
+			CA:      func() (ca.Material, *x509.Certificate, crypto.Signer, error) { return material, root, key, nil },
+			Process: func() string { return "sha256:curl" },
+			Clock:   func() time.Time { return now },
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ln, err := listenCapture(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go proxy.Serve(ctx, ln)
+	status, body := readConnect(t, ln.Addr().String(), "example.com:443", "")
+	if status != 200 || dialed.Load() != 1 {
+		t.Fatalf("status %d body %s dials %d", status, body, dialed.Load())
+	}
+}
+
+type prefixConn struct {
+	*bufio.Reader
+	net.Conn
+}
+
+func (p prefixConn) Read(b []byte) (int, error) { return p.Reader.Read(b) }
+
+func testIssuing(t *testing.T, now time.Time) (ca.Material, *x509.Certificate, *ecdsa.PrivateKey) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "issuing"},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(30 * 24 * time.Hour),
+		IsCA: true, BasicConstraintsValid: true, MaxPathLen: 0, MaxPathLenZero: true,
+		KeyUsage:                    x509.KeyUsageCertSign,
+		PermittedDNSDomains:         []string{"api.anthropic.com"},
+		PermittedDNSDomainsCritical: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ca.Material{IssuingCertPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}, cert, key
 }

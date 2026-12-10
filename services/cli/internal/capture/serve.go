@@ -1,6 +1,7 @@
 package capture
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/capture/tlsterm"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/discovery"
 )
 
@@ -36,6 +38,9 @@ type Proxy struct {
 	Observations    *ObservedStore
 	InstallationKey string
 	ReportUpload    func([]discovery.DiscoveryReport) error
+	// Intercept terminates TLS for a CONNECT host on its list. A nil value
+	// leaves the tunnel untouched.
+	Intercept *tlsterm.Terminator
 
 	mu              sync.Mutex
 	profileMu       sync.RWMutex
@@ -121,6 +126,10 @@ func (p *Proxy) serveConnect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, sightErr.Error(), http.StatusServiceUnavailable)
 		p.addClassifyError(sightErr.Error())
 		p.record(Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusServiceUnavailable})
+		return
+	}
+	if p.intercepts(host) {
+		p.serveIntercept(w, r, host, sight)
 		return
 	}
 	dial := p.Dial
@@ -314,6 +323,89 @@ func (p *Proxy) now() time.Time {
 		return time.Now().UTC()
 	}
 	return p.Now()
+}
+
+func (p *Proxy) intercepts(host string) bool {
+	if p.Intercept == nil || p.Intercept.Hosts == nil {
+		return false
+	}
+	return tlsterm.RefuseSNI(host, p.Intercept.Hosts()) == nil
+}
+
+func (p *Proxy) serveIntercept(w http.ResponseWriter, r *http.Request, host string, sight SightResult) {
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		http.Error(w, "connect cannot be hijacked", http.StatusInternalServerError)
+		return
+	}
+	client, _, err := hj.Hijack()
+	if err != nil {
+		return
+	}
+	defer client.Close()
+	if _, err := io.WriteString(client, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+		return
+	}
+	plain, sni, err := p.Intercept.Handshake(r.Context(), client)
+	if err != nil {
+		p.addClassifyError(err.Error())
+		p.record(Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusBadGateway})
+		return
+	}
+	defer plain.Close()
+	if !strings.EqualFold(sni, host) {
+		p.addClassifyError(fmt.Sprintf("tlsterm: sni %s does not match connect host %s", sni, host))
+		p.record(Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusBadGateway})
+		return
+	}
+	req, err := http.ReadRequest(bufio.NewReader(plain))
+	if err != nil {
+		p.addClassifyError(err.Error())
+		p.record(Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusBadGateway})
+		return
+	}
+	dst := &connResponse{conn: plain, header: make(http.Header)}
+	event, err := forwardOnce(p.now(), p.APIURL, req, p.MCPKey, dst)
+	if err != nil {
+		if !dst.wrote {
+			_, _ = fmt.Fprintf(plain, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: %d\r\n\r\n%s", len(err.Error()), err.Error())
+		}
+		p.addClassifyError(err.Error())
+		p.record(Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusBadGateway})
+		return
+	}
+	p.finishSight(sight, event.Bytes, false)
+	p.record(event)
+}
+
+type connResponse struct {
+	conn   net.Conn
+	header http.Header
+	wrote  bool
+}
+
+func (c *connResponse) Header() http.Header {
+	if c.header == nil {
+		c.header = make(http.Header)
+	}
+	return c.header
+}
+
+func (c *connResponse) WriteHeader(code int) {
+	if c.wrote {
+		return
+	}
+	c.wrote = true
+	fmt.Fprintf(c.conn, "HTTP/1.1 %d %s\r\n", code, http.StatusText(code))
+	c.header.Write(c.conn)
+	io.WriteString(c.conn, "\r\n")
+}
+
+func (c *connResponse) Write(b []byte) (int, error) {
+	if !c.wrote {
+		c.WriteHeader(http.StatusOK)
+	}
+	return c.conn.Write(b)
 }
 
 func (p *Proxy) record(event Event) {
