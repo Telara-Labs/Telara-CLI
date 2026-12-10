@@ -16,10 +16,14 @@ type peerCommand func(ctx context.Context, name string, args ...string) ([]byte,
 var runPeerCommand peerCommand = defaultPeerCommand
 
 func defaultPeerCommand(ctx context.Context, name string, args ...string) ([]byte, error) {
-	if name != "/usr/sbin/lsof" && name != "/bin/ps" {
+	if name != "/usr/sbin/lsof" && name != "/bin/ps" && name != "/usr/bin/codesign" {
 		return nil, fmt.Errorf("capture peer command %s is not allowed", name)
 	}
-	return exec.CommandContext(ctx, name, args...).Output()
+	cmd := exec.CommandContext(ctx, name, args...)
+	if name == "/usr/bin/codesign" {
+		return cmd.CombinedOutput()
+	}
+	return cmd.Output()
 }
 
 type lsofRecord struct {
@@ -108,31 +112,40 @@ func parsePSUID(output string) (int, error) {
 // The commands are absolute paths. A lookup that fails returns the error
 // and does not choose a process.
 func lookupPeerUID(ctx context.Context, remotePort, selfPID int, run peerCommand) (int, error) {
+	_, uid, err := lookupPeer(ctx, remotePort, selfPID, run)
+	return uid, err
+}
+
+func lookupPeer(ctx context.Context, remotePort, selfPID int, run peerCommand) (int, int, error) {
 	if run == nil {
-		return 0, fmt.Errorf("capture peer lookup is not configured")
+		return 0, 0, fmt.Errorf("capture peer lookup is not configured")
 	}
 	if remotePort <= 0 || remotePort > 65535 {
-		return 0, fmt.Errorf("capture peer port %d is not a port", remotePort)
+		return 0, 0, fmt.Errorf("capture peer port %d is not a port", remotePort)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	out, err := run(ctx, "/usr/sbin/lsof", "-nP", fmt.Sprintf("-iTCP@127.0.0.1:%d", remotePort), "-sTCP:ESTABLISHED", "-Fpcn")
 	if err != nil {
-		return 0, fmt.Errorf("capture peer lookup failed: %w", err)
+		return 0, 0, fmt.Errorf("capture peer lookup failed: %w", err)
 	}
 	recs, err := parseLsofRecords(string(out))
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	pid, err := peerPID(recs, selfPID)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	psOut, err := run(ctx, "/bin/ps", "-o", "uid=", "-p", strconv.Itoa(pid))
 	if err != nil {
-		return 0, fmt.Errorf("capture peer lookup failed: %w", err)
+		return 0, 0, fmt.Errorf("capture peer lookup failed: %w", err)
 	}
-	return parsePSUID(string(psOut))
+	uid, err := parsePSUID(string(psOut))
+	if err != nil {
+		return 0, 0, err
+	}
+	return pid, uid, nil
 }
 
 func peerPort(conn net.Conn) (int, error) {

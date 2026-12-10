@@ -39,7 +39,8 @@ func EnsurePort() (int, error) {
 }
 
 // Run listens on the recorded port until ctx is cancelled. The peer uid comes
-// from lsof and ps. A failed lookup is the existing fail-closed decision.
+// from lsof and ps, and the process name comes from codesign. A failed lookup
+// is the existing fail-closed decision.
 func Run(ctx context.Context) error {
 	path, err := StatePath()
 	if err != nil {
@@ -63,13 +64,7 @@ func Run(ctx context.Context) error {
 	proxy := &Proxy{
 		Profile:    DefaultProfile,
 		ServiceUID: os.Getuid(),
-		Peer: func(conn net.Conn) (int, error) {
-			port, err := peerPort(conn)
-			if err != nil {
-				return 0, err
-			}
-			return lookupPeerUID(ctx, port, os.Getpid(), runPeerCommand)
-		},
+		Identify:   identifyAccepted,
 	}
 	return proxy.Serve(ctx, ln)
 }

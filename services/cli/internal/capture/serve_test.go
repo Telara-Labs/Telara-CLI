@@ -613,12 +613,12 @@ func TestPrepareSight_UnseenListRefusesTheNextHost(t *testing.T) {
 	}}
 	for i := 0; i < maxUnseenHosts; i++ {
 		host := fmt.Sprintf("h%d.example", i)
-		sight, err := proxy.prepareSight(host, 443)
+		sight, err := proxy.prepareSight(context.Background(), host, 443)
 		if err != nil || sight.Sight != SightUnseen {
 			t.Fatalf("%s %v %+v", host, err, sight)
 		}
 	}
-	sight, err := proxy.prepareSight("overflow.example", 443)
+	sight, err := proxy.prepareSight(context.Background(), "overflow.example", 443)
 	if err != nil || sight.Sight != SightUnseen || len(proxy.Unseen()) != maxUnseenHosts {
 		t.Fatalf("%v %+v %d", err, sight, len(proxy.Unseen()))
 	}

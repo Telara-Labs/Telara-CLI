@@ -35,8 +35,10 @@ type Proxy struct {
 	BypassPath string
 	Upload     func([]BypassRecord) error
 	// Identity is the process that opened the connection. A known host is not
-	// recorded without it.
+	// recorded without it. Identify, when set, replaces it for the accepted
+	// connection.
 	Identity        func() (processIdentity, strength, clientKind string, err error)
+	Identify        func(net.Conn) (uid int, caller recordedCaller, err error)
 	Observations    *ObservedStore
 	InstallationKey string
 	ReportUpload    func([]discovery.DiscoveryReport) error
@@ -81,7 +83,19 @@ func (p *Proxy) Events() []Event {
 // Serve accepts on ln, which must already be a loopback listener. A peer
 // owned by another user is closed before a request is read.
 func (p *Proxy) Serve(ctx context.Context, ln net.Listener) error {
-	srv := &http.Server{Handler: p}
+	srv := &http.Server{
+		Handler: p,
+		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			ic, ok := c.(*idConn)
+			if !ok {
+				return ctx
+			}
+			if ic.err != nil {
+				return context.WithValue(ctx, attrErrKey{}, ic.err)
+			}
+			return context.WithValue(ctx, attrKey{}, ic.caller)
+		},
+	}
 	go func() {
 		<-ctx.Done()
 		p.mu.Lock()
@@ -130,7 +144,7 @@ func (p *Proxy) serveConnect(w http.ResponseWriter, r *http.Request) {
 		p.record(Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusForbidden})
 		return
 	}
-	sight, sightErr := p.prepareSight(host, port)
+	sight, sightErr := p.prepareSight(r.Context(), host, port)
 	if sightErr != nil {
 		http.Error(w, sightErr.Error(), http.StatusServiceUnavailable)
 		p.addClassifyError(sightErr.Error())
@@ -604,7 +618,7 @@ func (p *Proxy) record(event Event) {
 // profile is not classifying, and the connection proceeds as before. A known
 // host without a store or a process identity is refused. An unknown host is
 // named unseen and is not stored.
-func (p *Proxy) prepareSight(host string, port int) (SightResult, error) {
+func (p *Proxy) prepareSight(ctx context.Context, host string, port int) (SightResult, error) {
 	known := p.profile().KnownAIDestinations
 	if len(known) == 0 {
 		return SightResult{}, nil
@@ -622,14 +636,22 @@ func (p *Proxy) prepareSight(host string, port int) (SightResult, error) {
 	if p.Observations == nil {
 		return SightResult{}, fmt.Errorf("capture observation store is not configured")
 	}
-	id, strength, kind, err := p.processIdentity()
+	id, strength, kind, err := p.processIdentity(ctx)
 	if err != nil {
 		return SightResult{}, err
 	}
 	return SightResult{Sight: SightKnown, Pair: Pair{Host: host, Port: port, ProcessIdentity: id, Strength: strength, ClientKind: kind}}, nil
 }
 
-func (p *Proxy) processIdentity() (string, string, string, error) {
+func (p *Proxy) processIdentity(ctx context.Context) (string, string, string, error) {
+	if ctx != nil {
+		if err, ok := ctx.Value(attrErrKey{}).(error); ok && err != nil {
+			return "", "", "", err
+		}
+		if caller, ok := ctx.Value(attrKey{}).(recordedCaller); ok && caller.ProcessIdentity != "" {
+			return caller.ProcessIdentity, caller.Strength, caller.ClientKind, nil
+		}
+	}
 	if p.Identity == nil {
 		return "", "", "", fmt.Errorf("capture observation has no process identity")
 	}
@@ -644,7 +666,7 @@ func (p *Proxy) processIdentity() (string, string, string, error) {
 }
 
 func (p *Proxy) observeBlocked(host string, port int) {
-	sight, err := p.prepareSight(host, port)
+	sight, err := p.prepareSight(context.Background(), host, port)
 	if err != nil {
 		p.addClassifyError(err.Error())
 		return
@@ -746,6 +768,15 @@ func splitConnect(hostport string) (string, int, error) {
 	return host, port, nil
 }
 
+type attrKey struct{}
+type attrErrKey struct{}
+
+type idConn struct {
+	net.Conn
+	caller recordedCaller
+	err    error
+}
+
 type admitListener struct {
 	net.Listener
 	proxy *Proxy
@@ -759,7 +790,10 @@ func (l *admitListener) Accept() (net.Conn, error) {
 		}
 		var uid int
 		var lookupErr error
-		if l.proxy.Peer == nil {
+		var caller recordedCaller
+		if l.proxy.Identify != nil {
+			uid, caller, lookupErr = l.proxy.Identify(conn)
+		} else if l.proxy.Peer == nil {
 			lookupErr = errors.New("peer lookup is not set")
 		} else {
 			uid, lookupErr = l.proxy.Peer(conn)
@@ -768,6 +802,9 @@ func (l *admitListener) Accept() (net.Conn, error) {
 		if closeConn {
 			conn.Close()
 			continue
+		}
+		if l.proxy.Identify != nil {
+			return &idConn{Conn: conn, caller: caller, err: lookupErr}, nil
 		}
 		return conn, nil
 	}
