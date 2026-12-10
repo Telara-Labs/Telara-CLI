@@ -50,6 +50,7 @@ type ObservedStore struct {
 	dropped      int
 	overflow     bool
 	observations map[string]Observation
+	reports      reportArm
 }
 
 type observedFile struct {
