@@ -3,6 +3,7 @@ package capture
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"net"
 	"net/http/httptest"
 	"reflect"
@@ -25,6 +26,44 @@ func TestParseProfileMatchesTheDocumentedGolden(t *testing.T) {
 	}
 	if _, err := ParseProfile([]byte(`{"fail_mode":{"llm":"fail_closed","mcp":"fail_closed","other":"fail_closed"},"max_offline_seconds":600,"blocked_destinations":["*.telara.dev"]}`)); err == nil || !strings.Contains(err.Error(), "is a Telara host") {
 		t.Fatal(err)
+	}
+}
+
+func TestParseProfile_InterceptSerialAndGateway(t *testing.T) {
+	const base = `{"fail_mode":{"llm":"fail_closed","mcp":"fail_closed","other":"fail_closed"},"max_offline_seconds":600`
+	got, err := ParseProfile([]byte(base + `,"intercept":["api.openai.com"],"metadata_only_hosts":["slack.com"],"ca_serial":"3a91c2","block_quic":true,"trust_check":true,"swg":{"mode":"chain","upstream_proxy":"proxy.corp.example.com:8080"}}`))
+	if err != nil || got.CASerial != "3a91c2" || len(got.Intercept) != 1 || !got.BlockQUIC || got.SWG.Mode != "chain" {
+		t.Fatalf("%v %+v", err, got)
+	}
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{base + `,"ca_serial":"3A91C2"}`, `capture_profile ca_serial "3A91C2" is not lowercase hex`},
+		{base + `,"intercept":["api.openai.com"],"metadata_only_hosts":["api.openai.com"]}`, `capture_profile intercept host "api.openai.com" is also in metadata_only_hosts`},
+		{base + `,"swg":{"mode":"tunnel"}}`, "capture_profile swg mode must be none, chain or bypass_only"},
+		{base + `,"swg":{"mode":"chain"}}`, "capture_profile swg chain needs upstream_proxy host:port"},
+	}
+	for _, item := range cases {
+		_, err := ParseProfile([]byte(item.raw))
+		if err == nil || err.Error() != item.want {
+			t.Fatalf("%s: %v", item.want, err)
+		}
+	}
+	hosts := make([]string, 257)
+	for i := range hosts {
+		hosts[i] = "h" + strconv.Itoa(i) + ".example.com"
+	}
+	raw, err := json.Marshal(map[string]any{
+		"fail_mode":           map[string]string{"llm": "fail_closed", "mcp": "fail_closed", "other": "fail_closed"},
+		"max_offline_seconds": 600,
+		"intercept":           hosts,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseProfile(raw); err == nil || err.Error() != "capture_profile intercept has more than 256 entries" {
+		t.Fatalf("%v", err)
 	}
 }
 

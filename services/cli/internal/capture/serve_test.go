@@ -682,6 +682,30 @@ func waitObservation(t *testing.T, store *ObservedStore, host string) Observatio
 	}
 }
 
+func TestIntercepts_ProfileListOverridesTheTerminator(t *testing.T) {
+	proxy := &Proxy{
+		Profile: func() Profile {
+			profile := DefaultProfile()
+			profile.Intercept = []string{"api.openai.com"}
+			return profile
+		},
+		Intercept: &tlsterm.Terminator{
+			Hosts: func() map[string]struct{} { return map[string]struct{}{"api.anthropic.com": {}} },
+		},
+	}
+	if !proxy.intercepts("api.openai.com") || proxy.intercepts("api.anthropic.com") {
+		t.Fatal("the profile list did not decide")
+	}
+	proxy.Profile = func() Profile { return DefaultProfile() }
+	if !proxy.intercepts("api.anthropic.com") || proxy.intercepts("example.com") {
+		t.Fatal("the terminator list was not used when the profile list is empty")
+	}
+	proxy.Intercept = nil
+	if proxy.intercepts("api.anthropic.com") {
+		t.Fatal("a missing terminator intercepted")
+	}
+}
+
 func TestServe_InterceptedConnectForwardsTheRequestAndDropsTheBody(t *testing.T) {
 	const prompt = "secret-prompt"
 	const answer = "model-answer"

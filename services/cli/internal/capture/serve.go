@@ -326,10 +326,37 @@ func (p *Proxy) now() time.Time {
 }
 
 func (p *Proxy) intercepts(host string) bool {
-	if p.Intercept == nil || p.Intercept.Hosts == nil {
+	if p.Intercept == nil {
 		return false
 	}
-	return tlsterm.RefuseSNI(host, p.Intercept.Hosts()) == nil
+	hosts := map[string]struct{}{}
+	for _, pattern := range p.profile().Intercept {
+		hosts[strings.ToLower(strings.TrimSpace(pattern))] = struct{}{}
+	}
+	if len(hosts) == 0 {
+		if p.Intercept.Hosts == nil {
+			return false
+		}
+		hosts = p.Intercept.Hosts()
+	}
+	return tlsterm.RefuseSNI(host, hosts) == nil
+}
+
+func (p *Proxy) handshakeTerminator() *tlsterm.Terminator {
+	term := p.Intercept
+	patterns := p.profile().Intercept
+	if term == nil || len(patterns) == 0 {
+		return term
+	}
+	copied := *term
+	copied.Hosts = func() map[string]struct{} {
+		hosts := map[string]struct{}{}
+		for _, pattern := range patterns {
+			hosts[strings.ToLower(strings.TrimSpace(pattern))] = struct{}{}
+		}
+		return hosts
+	}
+	return &copied
 }
 
 func (p *Proxy) serveIntercept(w http.ResponseWriter, r *http.Request, host string, sight SightResult) {
@@ -346,7 +373,7 @@ func (p *Proxy) serveIntercept(w http.ResponseWriter, r *http.Request, host stri
 	if _, err := io.WriteString(client, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
 		return
 	}
-	plain, sni, err := p.Intercept.Handshake(r.Context(), client)
+	plain, sni, err := p.handshakeTerminator().Handshake(r.Context(), client)
 	if err != nil {
 		p.addClassifyError(err.Error())
 		p.record(Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusBadGateway})

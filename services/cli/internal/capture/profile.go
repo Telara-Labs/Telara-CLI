@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -25,6 +27,19 @@ type Profile struct {
 	KnownAIDestinations []string            `json:"known_ai_destinations"`
 	BlockedDestinations []string            `json:"blocked_destinations"`
 	PinnedVersion       string              `json:"pinned_version"`
+	Intercept           []string            `json:"intercept,omitempty"`
+	MetadataOnlyHosts   []string            `json:"metadata_only_hosts,omitempty"`
+	BlockQUIC           bool                `json:"block_quic,omitempty"`
+	CASerial            string              `json:"ca_serial,omitempty"`
+	TrustCheck          bool                `json:"trust_check,omitempty"`
+	SWG                 SWGConfig           `json:"swg,omitempty"`
+}
+
+// SWGConfig says how this device meets an existing web gateway. An empty mode
+// means none.
+type SWGConfig struct {
+	Mode          string `json:"mode,omitempty"`
+	UpstreamProxy string `json:"upstream_proxy,omitempty"`
 }
 
 // DefaultProfile is what a tenant gets before anyone sets a profile.
@@ -86,7 +101,61 @@ func ParseProfile(raw []byte) (Profile, error) {
 			return Profile{}, fmt.Errorf("capture_profile blocked destination %q is a Telara host", pattern)
 		}
 	}
+	if err := profile.validateIntercept(); err != nil {
+		return Profile{}, err
+	}
 	return profile, nil
+}
+
+func (p Profile) validateIntercept() error {
+	if len(p.Intercept) > 256 {
+		return fmt.Errorf("capture_profile intercept has more than 256 entries")
+	}
+	if len(p.MetadataOnlyHosts) > 2048 {
+		return fmt.Errorf("capture_profile metadata_only_hosts has more than 2048 entries")
+	}
+	meta := map[string]bool{}
+	for _, pattern := range p.MetadataOnlyHosts {
+		if err := captureHost(pattern); err != nil {
+			return err
+		}
+		meta[pattern] = true
+	}
+	for _, pattern := range p.Intercept {
+		if err := captureHost(pattern); err != nil {
+			return err
+		}
+		if meta[pattern] {
+			return fmt.Errorf("capture_profile intercept host %q is also in metadata_only_hosts", pattern)
+		}
+	}
+	if p.CASerial != "" && !caSerialPattern.MatchString(p.CASerial) {
+		return fmt.Errorf("capture_profile ca_serial %q is not lowercase hex", p.CASerial)
+	}
+	return validateSWG(p.SWG)
+}
+
+var caSerialPattern = regexp.MustCompile(`^[0-9a-f]{1,40}$`)
+
+func validateSWG(swg SWGConfig) error {
+	switch swg.Mode {
+	case "", "none", "chain", "bypass_only":
+	default:
+		return fmt.Errorf("capture_profile swg mode must be none, chain or bypass_only")
+	}
+	if swg.Mode == "chain" && !proxyHostPort(swg.UpstreamProxy) {
+		return fmt.Errorf("capture_profile swg chain needs upstream_proxy host:port")
+	}
+	return nil
+}
+
+func proxyHostPort(value string) bool {
+	host, port, err := net.SplitHostPort(value)
+	if err != nil || host == "" || port == "" {
+		return false
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n > 0 && n < 65536 && captureHostPattern.MatchString(host)
 }
 
 // BlockDestination adds one host to blocked_destinations and validates the
