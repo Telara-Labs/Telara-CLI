@@ -11,7 +11,7 @@ func sniffProtocol(prefix []byte) string {
 	if bytes.HasPrefix(prefix, []byte("SSH-")) {
 		return "ssh"
 	}
-	for _, method := range []string{"GET ", "POST ", "PUT ", "HEAD ", "HTTP/"} {
+	for _, method := range []string{"GET ", "POST ", "PUT ", "HEAD ", "DELETE ", "PATCH ", "OPTIONS ", "CONNECT ", "TRACE ", "HTTP/", "PRI "} {
 		if bytes.HasPrefix(prefix, []byte(method)) {
 			return "http"
 		}

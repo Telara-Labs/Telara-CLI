@@ -204,7 +204,7 @@ func (p *Proxy) serveConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	clientReader := bufio.NewReader(client)
-	prefix, _ := clientReader.Peek(8)
+	prefix, _ := clientReader.Peek(16)
 	protocol := sniffProtocol(prefix)
 	sight.Pair.Protocol = protocol
 	var toUp, toClient int64
