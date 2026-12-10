@@ -15,6 +15,9 @@ type State struct {
 	PID       int       `json:"pid"`
 	StartedAt time.Time `json:"started_at"`
 	Version   string    `json:"version"`
+	// LastSeen is the last moment this process knew the proxy was listening.
+	// Status compares it with now. A zero time is absence.
+	LastSeen time.Time `json:"last_seen,omitempty"`
 }
 
 // StatePath is ~/.telara/capture/state.json. The file mode is 0600.
@@ -50,4 +53,19 @@ func readStateFile(path string) (State, error) {
 		return State{}, fmt.Errorf("capture state is not valid JSON")
 	}
 	return s, nil
+}
+
+// RecordLastSeen writes the time the proxy was known to be listening. The
+// port already in the file stays. A missing state file is not created.
+func RecordLastSeen(at time.Time) error {
+	path, err := StatePath()
+	if err != nil {
+		return err
+	}
+	st, err := readStateFile(path)
+	if err != nil {
+		return err
+	}
+	st.LastSeen = at.UTC()
+	return writeStateFile(path, st)
 }

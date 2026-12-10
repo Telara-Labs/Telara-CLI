@@ -129,6 +129,33 @@ func TestCaptureInstallOnWindowsWritesNothing(t *testing.T) {
 	}
 }
 
+func TestCaptureStatus_AlertsOnlyAfterTheProxyHasBeenGone(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, ".telara", "capture", "state.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(ago time.Duration) {
+		body := []byte(`{"port":1,"last_seen":"` + time.Now().Add(-ago).UTC().Format(time.RFC3339Nano) + `"}`)
+		if err := os.WriteFile(path, body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(30 * time.Second)
+	if status := captureStatusText(); strings.Contains(status, "capture_silent") || !strings.Contains(status, "not running") {
+		t.Fatalf("a recent stop raised an alert\n%s", status)
+	}
+	write(capture.CaptureSilentAfter)
+	if status := captureStatusText(); !strings.Contains(status, "capture_silent") || !strings.Contains(status, capture.CaptureFailOpenSentence) {
+		t.Fatalf("an old stop did not raise the alert\n%s", status)
+	}
+	kept, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(kept), `"port":1`) {
+		t.Fatalf("status rewrote the port: %s", kept)
+	}
+}
+
 func TestCaptureRunListensUntilCancelled(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -157,6 +184,14 @@ func TestCaptureRunListensUntilCancelled(t *testing.T) {
 	running := captureStatusText()
 	if !strings.Contains(running, "\nrunning\n") || strings.Contains(running, "capture_silent") {
 		t.Fatalf("a running proxy raised an alert\n%s", running)
+	}
+	seen, err := os.ReadFile(filepath.Join(home, ".telara", "capture", "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recorded capture.State
+	if err := json.Unmarshal(seen, &recorded); err != nil || recorded.LastSeen.IsZero() || time.Since(recorded.LastSeen) > time.Minute {
+		t.Fatalf("last seen %+v", recorded)
 	}
 	cancel()
 	select {

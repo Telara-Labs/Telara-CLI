@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"time"
 )
 
 // EnsurePort returns the recorded loopback port. The first call binds
@@ -55,6 +56,11 @@ func Run(ctx context.Context) error {
 	}
 	if st.Port <= 0 || st.Port > 65535 {
 		return fmt.Errorf("capture state port %d is not a port", st.Port)
+	}
+	st.LastSeen = time.Now().UTC()
+	st.PID = os.Getpid()
+	if err := writeStateFile(path, st); err != nil {
+		return err
 	}
 	ln, err := listenCapture(st.Port)
 	if err != nil {

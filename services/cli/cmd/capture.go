@@ -220,10 +220,13 @@ func captureStatusText() string {
 			lines = append(lines, fmt.Sprintf("port %d", st.Port))
 			if captureListening(st.Port) {
 				lines = append(lines, "running")
+				_ = capture.RecordLastSeen(time.Now())
 			} else {
 				lines = append(lines, "not running")
-				alert, sentence := capture.AbsenceAlert(time.Time{}, time.Now())
-				lines = append(lines, alert, sentence)
+				alert, sentence := capture.AbsenceAlert(st.LastSeen, time.Now())
+				if alert != "" {
+					lines = append(lines, alert, sentence)
+				}
 			}
 		}
 	}
