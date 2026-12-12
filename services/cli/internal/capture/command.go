@@ -330,13 +330,13 @@ func RunWithProfilesConfig(ctx context.Context, updates <-chan ProfileUpdate, cf
 }
 
 // heartbeatLastSeen refreshes last_seen while this process holds the
-// listener. poll-exception: (b) detecting absence, such as a missing
-// heartbeat. The refreshed value is the heartbeat absence detection reads.
+// listener.
 func heartbeatLastSeen(ctx context.Context, path string, done <-chan struct{}) {
 	interval := captureLastSeenHeartbeat
 	if interval <= 0 {
 		interval = 30 * time.Second
 	}
+	// poll-exception: (b) detecting absence, backed by the last_seen heartbeat.
 	timer := time.NewTimer(interval)
 	defer timer.Stop()
 	for {
