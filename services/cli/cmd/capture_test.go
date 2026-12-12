@@ -222,7 +222,11 @@ func TestCaptureUninstallRestoresBytesAndAFailedUndoKeepsTheUnit(t *testing.T) {
 	if removed != 1 {
 		t.Fatal("a failed undo removed the unit")
 	}
-	if _, err := os.Stat(filepath.Join(home, "Library", "LaunchAgents", schedule.CaptureLabel+".plist")); err != nil {
+	unitPath, err := schedule.CaptureUnitPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(unitPath); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(restorePath); err != nil {
