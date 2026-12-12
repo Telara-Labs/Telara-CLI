@@ -8,11 +8,10 @@ import (
 	"testing"
 )
 
-// TENG-4300 PL-54. Install, InstallReceiver and Uninstall load and unload real
-// launchd or systemd units for the user running the tests, so they are not run
-// here (a test run must never change a developer's scheduled jobs). Open
-// debt on PL-54: those three need a disposable Linux container receipt.
-// What is covered is the read-only surface, with HOME pointed at a temp dir.
+// TENG-4300 PL-54. This file covers the read-only surface with HOME pointed at
+// a temp dir. Install, InstallReceiver and Uninstall are in install_test.go,
+// which replaces the platform and the launchctl/systemctl runner so no real
+// unit of the developer is loaded.
 func withHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()

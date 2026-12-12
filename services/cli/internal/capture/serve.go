@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"strconv"
@@ -18,13 +19,17 @@ import (
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/capture/ca"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/capture/tlsterm"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/discovery"
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/dpop"
 )
 
 // Proxy is the loopback capture listener. It forwards the mediated paths and
 // answers CONNECT. It does not store a request or a response body.
 type Proxy struct {
-	APIURL     string
-	MCPKey     string
+	APIURL string
+	MCPKey string
+	// DeviceKey signs caller attestations for forwarded calls. Nil leaves
+	// forwarded calls unattested.
+	DeviceKey  *dpop.Key
 	Profile    func() Profile
 	ServiceUID int
 	Peer       func(net.Conn) (int, error)
@@ -158,7 +163,7 @@ func (p *Proxy) serveConnect(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = io.WriteString(w, destinationBlockedBody)
-			p.observeBlocked(host, port)
+			p.observeBlocked(r.Context(), host, port)
 		} else {
 			http.Error(w, err.Error(), http.StatusForbidden)
 		}
@@ -424,14 +429,15 @@ func (p *Proxy) intercepts(host string) bool {
 	}
 	if p.Intercept != nil && p.Intercept.CA != nil {
 		material, _, _, err := p.Intercept.CA()
-		if err == nil {
-			if material.Expired(p.now()) || !material.Covers(tlsterm.LeafNotAfter(p.now())) {
-				return false
-			}
-			allowed, perr := material.Permits(host)
-			if perr == nil && !allowed {
-				return false
-			}
+		if err != nil {
+			return false
+		}
+		if material.Expired(p.now()) || !material.Covers(tlsterm.LeafNotAfter(p.now())) {
+			return false
+		}
+		allowed, perr := material.Permits(host)
+		if perr == nil && !allowed {
+			return false
 		}
 	}
 	return !p.heldForGateway(host)
@@ -463,7 +469,7 @@ func (p *Proxy) dialUpstream(ctx context.Context, host string, port int, resolve
 }
 
 func (p *Proxy) forward(now time.Time, base string, req *http.Request, dst http.ResponseWriter) (Event, error) {
-	return forwardWith(now, base, req, p.presentedKey(), dst, p.upstreamClient())
+	return forwardWith(now, base, req, p.presentedKey(), dst, p.DeviceKey, p.upstreamClient())
 }
 
 func (p *Proxy) upstreamClient() *http.Client {
@@ -555,19 +561,28 @@ func (p *Proxy) trustReady() error {
 	return ca.Verify(material, pinned, profile.Intercept, p.now())
 }
 
-func (p *Proxy) handshakeTerminator() *tlsterm.Terminator {
+func (p *Proxy) handshakeTerminator(ctx context.Context) *tlsterm.Terminator {
 	term := p.Intercept
-	patterns := p.profile().Intercept
-	if term == nil || len(patterns) == 0 {
-		return term
+	if term == nil {
+		return nil
 	}
 	copied := *term
-	copied.Hosts = func() map[string]struct{} {
-		hosts := map[string]struct{}{}
-		for _, pattern := range patterns {
-			hosts[strings.ToLower(strings.TrimSpace(pattern))] = struct{}{}
+	patterns := p.profile().Intercept
+	if len(patterns) > 0 {
+		copied.Hosts = func() map[string]struct{} {
+			hosts := map[string]struct{}{}
+			for _, pattern := range patterns {
+				hosts[strings.ToLower(strings.TrimSpace(pattern))] = struct{}{}
+			}
+			return hosts
 		}
-		return hosts
+	}
+	copied.Process = func() string {
+		id, _, _, err := p.processIdentity(ctx)
+		if err != nil {
+			return ""
+		}
+		return id
 	}
 	return &copied
 }
@@ -586,7 +601,7 @@ func (p *Proxy) serveIntercept(w http.ResponseWriter, r *http.Request, host stri
 	if _, err := io.WriteString(client, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
 		return
 	}
-	plain, sni, err := p.handshakeTerminator().Handshake(r.Context(), client)
+	plain, sni, err := p.handshakeTerminator(r.Context()).Handshake(r.Context(), client)
 	if err != nil {
 		p.addClassifyError(err.Error())
 		p.recordFrom(r.Context(), Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusBadGateway})
@@ -598,59 +613,81 @@ func (p *Proxy) serveIntercept(w http.ResponseWriter, r *http.Request, host stri
 		p.recordFrom(r.Context(), Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusBadGateway})
 		return
 	}
-	req, err := http.ReadRequest(bufio.NewReader(plain))
-	if err != nil {
-		p.addClassifyError(err.Error())
-		p.recordFrom(r.Context(), Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusBadGateway})
-		return
-	}
-	dst := &connResponse{conn: plain, header: make(http.Header)}
-	event, err := p.forward(p.now(), p.APIURL, req, dst)
-	if err != nil {
-		if !dst.wrote && untrusted(err) {
-			_, _ = fmt.Fprintf(plain, "HTTP/1.1 502 Bad Gateway\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(upstreamUntrustedBody), upstreamUntrustedBody)
-			p.recordFrom(r.Context(), Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusBadGateway})
+	listener := newOneConnListener(plain)
+	handler := http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+		noted := &notedWriter{ResponseWriter: rw}
+		event, err := p.forward(p.now(), p.APIURL, req, noted)
+		if err != nil {
+			if !noted.wrote && untrusted(err) {
+				rw.Header().Set("Content-Type", "application/json")
+				rw.WriteHeader(http.StatusBadGateway)
+				_, _ = io.WriteString(rw, upstreamUntrustedBody)
+				p.recordFrom(req.Context(), Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusBadGateway})
+				return
+			}
+			if !noted.wrote {
+				http.Error(rw, err.Error(), http.StatusBadGateway)
+			}
+			p.addClassifyError(err.Error())
+			p.recordFrom(req.Context(), Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusBadGateway})
 			return
 		}
-		if !dst.wrote {
-			_, _ = fmt.Fprintf(plain, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: %d\r\n\r\n%s", len(err.Error()), err.Error())
-		}
+		p.finishSight(sight, event.Bytes, false)
+		p.recordFrom(req.Context(), event)
+	})
+	srv := &http.Server{
+		Handler: handler,
+		BaseContext: func(net.Listener) context.Context {
+			return r.Context()
+		},
+		ConnState: func(_ net.Conn, state http.ConnState) {
+			if state == http.StateClosed {
+				listener.Close()
+			}
+		},
+		ErrorLog: log.New(io.Discard, "", 0),
+	}
+	if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		p.addClassifyError(err.Error())
-		p.recordFrom(r.Context(), Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusBadGateway})
-		return
 	}
-	p.finishSight(sight, event.Bytes, false)
-	p.recordFrom(r.Context(), event)
 }
 
-type connResponse struct {
-	conn   net.Conn
-	header http.Header
-	wrote  bool
+// oneConnListener hands one terminated connection to an http.Server and then
+// blocks until that connection closes. Serving the *tls.Conn through
+// http.Server gives HTTP/2 streams and HTTP/1.1 keep-alive requests their
+// real lifecycle instead of one request per connection.
+type oneConnListener struct {
+	conn      net.Conn
+	done      chan struct{}
+	closeOnce sync.Once
+	mu        sync.Mutex
+	taken     bool
 }
 
-func (c *connResponse) Header() http.Header {
-	if c.header == nil {
-		c.header = make(http.Header)
-	}
-	return c.header
+func newOneConnListener(conn net.Conn) *oneConnListener {
+	return &oneConnListener{conn: conn, done: make(chan struct{})}
 }
 
-func (c *connResponse) WriteHeader(code int) {
-	if c.wrote {
-		return
+func (l *oneConnListener) Accept() (net.Conn, error) {
+	l.mu.Lock()
+	if !l.taken {
+		l.taken = true
+		conn := l.conn
+		l.mu.Unlock()
+		return conn, nil
 	}
-	c.wrote = true
-	fmt.Fprintf(c.conn, "HTTP/1.1 %d %s\r\n", code, http.StatusText(code))
-	c.header.Write(c.conn)
-	io.WriteString(c.conn, "\r\n")
+	l.mu.Unlock()
+	<-l.done
+	return nil, http.ErrServerClosed
 }
 
-func (c *connResponse) Write(b []byte) (int, error) {
-	if !c.wrote {
-		c.WriteHeader(http.StatusOK)
-	}
-	return c.conn.Write(b)
+func (l *oneConnListener) Close() error {
+	l.closeOnce.Do(func() { close(l.done) })
+	return nil
+}
+
+func (l *oneConnListener) Addr() net.Addr {
+	return l.conn.LocalAddr()
 }
 
 func (p *Proxy) record(event Event) {
@@ -727,8 +764,8 @@ func (p *Proxy) processIdentity(ctx context.Context) (string, string, string, er
 	return id, strength, kind, nil
 }
 
-func (p *Proxy) observeBlocked(host string, port int) {
-	sight, err := p.prepareSight(context.Background(), host, port)
+func (p *Proxy) observeBlocked(ctx context.Context, host string, port int) {
+	sight, err := p.prepareSight(ctx, host, port)
 	if err != nil {
 		p.addClassifyError(err.Error())
 		return

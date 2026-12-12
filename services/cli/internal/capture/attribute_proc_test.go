@@ -80,6 +80,17 @@ func TestLinux_ParentWalkCapsAt16(t *testing.T) {
 	}
 }
 
+func TestLinux_ParentWalkRefusesACycle(t *testing.T) {
+	view := fakeProc{
+		stats: map[int]string{10: "10 (a) S 5", 5: "5 (b) S 10"},
+		exes:  map[int]string{10: "/bin/a", 5: "/bin/b"},
+		files: map[string][]byte{"/bin/a": []byte("a"), "/bin/b": []byte("b")},
+	}
+	if _, err := attributeLinux(10, view); err == nil || err.Error() != "proc parent walk repeated pid 10" {
+		t.Fatalf("%v", err)
+	}
+}
+
 func TestAttributeCurrentPlatformRefusesNonLinux(t *testing.T) {
 	if runtime.GOOS == "linux" {
 		t.Skip("this process is Linux")

@@ -18,8 +18,10 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1455,4 +1457,513 @@ func testIssuing(t *testing.T, now time.Time) (ca.Material, *x509.Certificate, *
 		t.Fatal(err)
 	}
 	return ca.Material{IssuingCertPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}, cert, key
+}
+
+func TestServe_CanaryAbsentFromEveryWrittenFile(t *testing.T) {
+	const canaryPrompt = "canary-prompt-that-must-never-be-stored"
+	const canaryKey = "sk-ant-canary-provider-key"
+	dir := t.TempDir()
+	echo, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echo.Close()
+	go func() {
+		for {
+			c, err := echo.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				buf := make([]byte, 16)
+				n, _ := c.Read(buf)
+				if string(buf[:n]) == "hi" {
+					_, _ = io.WriteString(c, "pong")
+				}
+			}(c)
+		}
+	}()
+	store, err := OpenObservedStore(filepath.Join(dir, "observed.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"msg_canary"}`)
+	}))
+	defer upstream.Close()
+	reachableCalls := 0
+	proxy := &Proxy{
+		APIURL:     upstream.URL,
+		ServiceUID: 501,
+		Peer:       func(net.Conn) (int, error) { return 501, nil },
+		Profile: func() Profile {
+			profile := DefaultProfile()
+			profile.FailMode["llm"] = FailOpen
+			profile.KnownAIDestinations = []string{"api.openai.com"}
+			return profile
+		},
+		Resolve: func(string) ([]net.IP, error) { return []net.IP{net.ParseIP("1.1.1.1")}, nil },
+		Dial: func(_ context.Context, _, _ string) (net.Conn, error) {
+			return net.Dial("tcp", echo.Addr().String())
+		},
+		Reachable: func() bool {
+			reachableCalls++
+			return reachableCalls > 1
+		},
+		Identity:     func() (string, string, string, error) { return "sha256:canary-host", "path_hash", "curl", nil },
+		Observations: store,
+		BypassPath:   filepath.Join(dir, "bypass.json"),
+		StatusPath:   filepath.Join(dir, "status.json"),
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ln, err := listenCapture(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go proxy.Serve(ctx, ln)
+	if err := proxy.writePinnedVersion("9.9.9"); err != nil {
+		t.Fatal(err)
+	}
+
+	req, err := http.NewRequest(http.MethodPost, "http://"+ln.Addr().String()+"/v1/messages", strings.NewReader(canaryPrompt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("x-api-key", canaryKey)
+	req.Header.Set("Content-Type", "application/json")
+	req.ContentLength = int64(len(canaryPrompt))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("forward status %d", resp.StatusCode)
+	}
+	status, body := readConnect(t, ln.Addr().String(), "api.openai.com:443", "hi")
+	if status != http.StatusOK || body != "pong" {
+		t.Fatalf("known CONNECT status %d body %q", status, body)
+	}
+	_ = waitObservation(t, store, "api.openai.com")
+	if _, err := os.Stat(filepath.Join(dir, "bypass.json")); err != nil {
+		t.Fatalf("bypass file was not written: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "observed.json")); err != nil {
+		t.Fatalf("observation file was not written: %v", err)
+	}
+	var scanned []string
+	err = filepath.WalkDir(dir, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		scanned = append(scanned, entry.Name())
+		if strings.Contains(string(body), canaryPrompt) || strings.Contains(string(body), canaryKey) {
+			t.Errorf("canary found in %s", path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(scanned, ","), "bypass.json") || !strings.Contains(strings.Join(scanned, ","), "observed.json") {
+		t.Fatalf("scanned files %v", scanned)
+	}
+	raw, _ := json.Marshal(proxy.Events())
+	if strings.Contains(string(raw), canaryPrompt) || strings.Contains(string(raw), canaryKey) {
+		t.Fatalf("canary found in events %s", raw)
+	}
+}
+
+func TestServe_ClientDisconnectCancelsUpstream(t *testing.T) {
+	entered := make(chan struct{}, 1)
+	cancelled := make(chan struct{}, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Draining the body first starts this server close detection. A
+		// handler blocked on context without reading the body cannot
+		// observe the connection closing.
+		_, _ = io.Copy(io.Discard, r.Body)
+		_ = r.Body.Close()
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.Context().Done():
+			select {
+			case cancelled <- struct{}{}:
+			default:
+			}
+		case <-time.After(15 * time.Second):
+		}
+	}))
+	defer func() {
+		upstream.CloseClientConnections()
+		closed := make(chan struct{})
+		go func() {
+			upstream.Close()
+			close(closed)
+		}()
+		select {
+		case <-closed:
+		case <-time.After(2 * time.Second):
+			t.Errorf("upstream server did not close within 2s after its client connections were closed")
+		}
+	}()
+	proxy := &Proxy{
+		APIURL:     upstream.URL,
+		ServiceUID: 501,
+		Peer:       func(net.Conn) (int, error) { return 501, nil },
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ln, err := listenCapture(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go proxy.Serve(ctx, ln)
+
+	reqCtx, cancelReq := context.WithCancel(context.Background())
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, "http://"+ln.Addr().String()+"/mediated/v1/messages", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.ContentLength = 2
+	done := make(chan error, 1)
+	go func() {
+		resp, err := http.DefaultClient.Do(req)
+		if resp != nil {
+			resp.Body.Close()
+		}
+		done <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("upstream never received the forwarded request")
+	}
+	cancelReq()
+	select {
+	case <-cancelled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("upstream request was not cancelled when the client disconnected")
+	}
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("client request succeeded after cancellation")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("client request did not return after cancellation")
+	}
+}
+
+func TestProxy_ProfileApplyRacingForwardsReadsWholeProfiles(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer upstream.Close()
+	closedRaw := []byte(`{"fail_mode":{"llm":"fail_closed","mcp":"fail_closed","other":"fail_closed"},"max_offline_seconds":600,"blocked_destinations":[]}`)
+	openRaw := []byte(`{"fail_mode":{"llm":"fail_open","mcp":"fail_open","other":"fail_open"},"max_offline_seconds":600,"blocked_destinations":["*.moonshot.cn"]}`)
+	proxy := &Proxy{
+		APIURL:     upstream.URL,
+		ServiceUID: 501,
+		Peer:       func(net.Conn) (int, error) { return 501, nil },
+	}
+	assertWhole := func() {
+		profile := proxy.profile()
+		closed := profile.Mode("llm") == FailClosed
+		emptyBlocked := len(profile.BlockedDestinations) == 0
+		if closed != emptyBlocked {
+			t.Errorf("torn profile read: mode %q blocked %v", profile.Mode("llm"), profile.BlockedDestinations)
+		}
+	}
+	assertWhole()
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			raw := closedRaw
+			if i%2 == 1 {
+				raw = openRaw
+			}
+			if err := proxy.ApplyProfileWait(raw); err != nil {
+				t.Errorf("apply profile: %v", err)
+				return
+			}
+		}
+	}()
+	for reader := 0; reader < 4; reader++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 25; i++ {
+				assertWhole()
+				rec := httptest.NewRecorder()
+				req := httptest.NewRequest(http.MethodPost, "/mediated/v1/messages", strings.NewReader("{}"))
+				req.ContentLength = 2
+				proxy.serveForward(rec, req)
+				if rec.Code != http.StatusNoContent {
+					t.Errorf("forward status %d body %s", rec.Code, rec.Body.String())
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func interceptTestProxy(t *testing.T, upstreamURL string, store *ObservedStore) (*Proxy, *x509.CertPool) {
+	t.Helper()
+	now := time.Now().UTC()
+	material, root, key := testIssuing(t, now)
+	pool := x509.NewCertPool()
+	pool.AddCert(root)
+	proxy := &Proxy{
+		APIURL:     upstreamURL,
+		ServiceUID: 501,
+		Peer:       func(net.Conn) (int, error) { return 501, nil },
+		Profile: func() Profile {
+			profile := DefaultProfile()
+			profile.KnownAIDestinations = []string{"api.anthropic.com"}
+			return profile
+		},
+		Resolve: func(string) ([]net.IP, error) { return []net.IP{net.ParseIP("1.1.1.1")}, nil },
+		Dial: func(context.Context, string, string) (net.Conn, error) {
+			return nil, fmt.Errorf("intercepted host must not be dialed")
+		},
+		Identity:     func() (string, string, string, error) { return "sha256:curl", "path_hash", "curl", nil },
+		Observations: store,
+		Intercept: &tlsterm.Terminator{
+			Hosts:    func() map[string]struct{} { return map[string]struct{}{"api.anthropic.com": {}} },
+			CA:       func() (ca.Material, *x509.Certificate, crypto.Signer, error) { return material, root, key, nil },
+			Process:  func() string { return "sha256:curl" },
+			Clock:    func() time.Time { return now },
+			Fallback: &tlsterm.Fallback{},
+			Cache:    &tlsterm.Cache{},
+		},
+	}
+	return proxy, pool
+}
+
+func connectHandshake(t *testing.T, addr, host string, pool *x509.CertPool, protos []string) (*tls.Conn, *bufio.Reader) {
+	t.Helper()
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.WriteString(conn, "CONNECT "+host+":443 HTTP/1.1\r\nHost: "+host+":443\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(conn)
+	established, err := http.ReadResponse(reader, &http.Request{Method: http.MethodConnect})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if established.StatusCode != 200 {
+		body, _ := io.ReadAll(established.Body)
+		t.Fatalf("connect status %d %s", established.StatusCode, body)
+	}
+	tlsConn := tls.Client(prefixConn{Reader: reader, Conn: conn}, &tls.Config{
+		ServerName: host, RootCAs: pool, NextProtos: protos,
+	})
+	if err := tlsConn.Handshake(); err != nil {
+		t.Fatal(err)
+	}
+	return tlsConn, bufio.NewReader(tlsConn)
+}
+
+// An unmodified curl-style provider request inside the tunnel is rewritten
+// to the mediated path, its provider headers survive, and HTTP/1.1
+// keep-alive carries a second request on the same connection.
+func TestServe_InterceptedUnmodifiedProviderRequestKeepAlive(t *testing.T) {
+	const prompt = "secret-prompt"
+	var paths, apiKeys, versions []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if string(body) != prompt {
+			t.Errorf("body %q", body)
+		}
+		paths = append(paths, r.URL.Path)
+		apiKeys = append(apiKeys, r.Header.Get("x-api-key"))
+		versions = append(versions, r.Header.Get("anthropic-version"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, "model-answer")
+	}))
+	defer upstream.Close()
+	store, err := OpenObservedStore(filepath.Join(t.TempDir(), "observed.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy, pool := interceptTestProxy(t, upstream.URL, store)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ln, err := listenCapture(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go proxy.Serve(ctx, ln)
+
+	tlsConn, reader := connectHandshake(t, ln.Addr().String(), "api.anthropic.com", pool, []string{"http/1.1"})
+	for i := 0; i < 2; i++ {
+		request := "POST /v1/messages HTTP/1.1\r\nHost: api.anthropic.com\r\nContent-Type: application/json\r\nx-api-key: sk-ant-provider\r\nanthropic-version: 2023-06-01\r\nContent-Length: 13\r\n\r\n" + prompt
+		if _, err := io.WriteString(tlsConn, request); err != nil {
+			t.Fatal(err)
+		}
+		got, err := http.ReadResponse(reader, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(got.Body)
+		got.Body.Close()
+		if got.StatusCode != 200 || string(body) != "model-answer" {
+			t.Fatalf("request %d status %d body %q", i, got.StatusCode, body)
+		}
+	}
+	if len(paths) != 2 || paths[0] != "/mediated/v1/messages" || paths[1] != "/mediated/v1/messages" {
+		t.Fatalf("upstream paths %v", paths)
+	}
+	if apiKeys[0] != "sk-ant-provider" || versions[0] != "2023-06-01" {
+		t.Fatalf("provider headers %v %v", apiKeys, versions)
+	}
+	raw, _ := json.Marshal(proxy.Events())
+	if strings.Contains(string(raw), prompt) || strings.Contains(string(raw), "model-answer") {
+		t.Fatalf("stored content in events %s", raw)
+	}
+}
+
+// A client that negotiates HTTP/2 gets a real HTTP/2 handler on the
+// terminated connection, not an HTTP/1 parser reading frames as text.
+func TestServe_InterceptedHTTP2UnmodifiedProviderRequest(t *testing.T) {
+	const prompt = "secret-prompt"
+	var sawPath, sawAPIKey, sawBody string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawPath = r.URL.Path
+		sawAPIKey = r.Header.Get("x-api-key")
+		body, _ := io.ReadAll(r.Body)
+		sawBody = string(body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, "model-answer")
+	}))
+	defer upstream.Close()
+	store, err := OpenObservedStore(filepath.Join(t.TempDir(), "observed.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy, pool := interceptTestProxy(t, upstream.URL, store)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ln, err := listenCapture(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go proxy.Serve(ctx, ln)
+
+	tlsConn, _ := connectHandshake(t, ln.Addr().String(), "api.anthropic.com", pool, []string{"h2"})
+	if got := tlsConn.ConnectionState().NegotiatedProtocol; got != "h2" {
+		t.Fatalf("negotiated protocol %q, want h2", got)
+	}
+	transport := &http.Transport{
+		ForceAttemptHTTP2: true,
+		TLSClientConfig:   &tls.Config{ServerName: "api.anthropic.com", RootCAs: pool, NextProtos: []string{"h2"}},
+		DialTLSContext: func(context.Context, string, string) (net.Conn, error) {
+			return tlsConn, nil
+		},
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			return tlsConn, nil
+		},
+	}
+	defer transport.CloseIdleConnections()
+	req, err := http.NewRequest(http.MethodPost, "https://api.anthropic.com/v1/messages", strings.NewReader(prompt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("x-api-key", "sk-ant-provider")
+	req.Header.Set("anthropic-version", "2023-06-01")
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || string(body) != "model-answer" {
+		t.Fatalf("status %d body %q", resp.StatusCode, body)
+	}
+	if sawPath != "/mediated/v1/messages" || sawAPIKey != "sk-ant-provider" || sawBody != prompt {
+		t.Fatalf("path %s api-key %q body %q", sawPath, sawAPIKey, sawBody)
+	}
+}
+
+// A blocked known host is observed with the accepted connection caller. The
+// real wiring sets Identify per connection and no Identity fallback, so
+// this only passes when the connection context reaches observeBlocked.
+func TestServe_BlockedKnownHostObservesTheConnectionCaller(t *testing.T) {
+	store, err := OpenObservedStore(filepath.Join(t.TempDir(), "observed.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := &Proxy{
+		APIURL:     "http://127.0.0.1:9",
+		ServiceUID: 501,
+		Identify: func(net.Conn) (int, recordedCaller, error) {
+			return 501, recordedCaller{Reported: true, Strength: "path_hash", ProcessKind: "path_hash", ProcessIdentity: "sha256:blocked-caller", ClientKind: "blocked-tool"}, nil
+		},
+		Profile: func() Profile {
+			profile := DefaultProfile()
+			profile.KnownAIDestinations = []string{"api.moonshot.cn"}
+			profile.BlockedDestinations = []string{"*.moonshot.cn"}
+			return profile
+		},
+		Resolve: func(string) ([]net.IP, error) {
+			return nil, fmt.Errorf("blocked host must not be resolved")
+		},
+		Dial: func(context.Context, string, string) (net.Conn, error) {
+			return nil, fmt.Errorf("blocked host must not be dialed")
+		},
+		Observations:    store,
+		InstallationKey: "device-1",
+		ReportUpload:    func([]discovery.DiscoveryReport) error { return nil },
+		Now:             func() time.Time { return time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC) },
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ln, err := listenCapture(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go proxy.Serve(ctx, ln)
+
+	status, body := readConnect(t, ln.Addr().String(), "api.moonshot.cn:443", "")
+	if status != 403 || body != `{"error":{"code":"destination_blocked"}}` {
+		t.Fatalf("status %d body %s", status, body)
+	}
+	blocked := waitObservation(t, store, "api.moonshot.cn")
+	if blocked.ProcessIdentity != "sha256:blocked-caller" || blocked.Blocked != 1 || blocked.Connections != 1 {
+		t.Fatalf("blocked observation %+v", blocked)
+	}
+	events := proxy.Events()
+	found := false
+	for _, event := range events {
+		if event.Dest == "api.moonshot.cn" && event.Caller.ProcessIdentity == "sha256:blocked-caller" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no blocked event carried the caller: %+v", events)
+	}
 }

@@ -18,7 +18,10 @@ import (
 	"github.com/spf13/cobra"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/agent"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/api"
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/auth"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/capture"
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/config"
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/discovery"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/receiver"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/schedule"
 )
@@ -90,8 +93,40 @@ var (
 		}
 		return err
 	}
-	captureListen = capture.RunWithProfiles
+	captureListen = capture.RunWithProfilesConfig
 )
+
+// captureLaptopConfig builds the real command wiring from the saved CLI
+// configuration. The API URL is the configured one, honoring the hidden
+// api-url flag through prefs. A missing MCP key stays empty so the proxy
+// still listens and the gateway answers the missing credential. Any other
+// credential read failure stops the command before it listens.
+func captureLaptopConfig() (capture.LaptopConfig, error) {
+	apiURL := config.DefaultPrefs().APIURL
+	if prefs != nil && prefs.APIURL != "" {
+		apiURL = prefs.APIURL
+	}
+	key, err := auth.LoadMCPKey(apiURL)
+	switch {
+	case err == nil:
+	case errors.Is(err, auth.ErrNoMCPKey):
+		key = ""
+	default:
+		return capture.LaptopConfig{}, err
+	}
+	return capture.LaptopConfig{
+		APIURL:          apiURL,
+		MCPKey:          key,
+		InstallationKey: installationKey(),
+		ReportUpload: func(reports []discovery.DiscoveryReport) error {
+			client, err := receiverClient(false)
+			if err != nil {
+				return err
+			}
+			return capture.UploadReports(context.Background(), client, reports)
+		},
+	}, nil
+}
 
 func init() {
 	captureInstallCmd.Flags().BoolVar(&captureNoService, "no-service", false, "point clients at the proxy without installing the background service")
@@ -177,7 +212,11 @@ func runCaptureCommand(ctx context.Context) error {
 			stop(err)
 		}
 	}()
-	err = captureListen(runCtx, updates)
+	cfg, cfgErr := captureLaptopConfig()
+	if cfgErr != nil {
+		return cfgErr
+	}
+	err = captureListen(runCtx, updates, cfg)
 	stopMu.Lock()
 	reason := stopErr
 	stopMu.Unlock()

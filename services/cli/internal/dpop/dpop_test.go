@@ -133,3 +133,26 @@ func TestKeyNeverPrintsOrSerialises(t *testing.T) {
 		t.Fatalf("a key was serialised: %s", b)
 	}
 }
+
+func TestProofWithClaimsKeepsStandardClaims(t *testing.T) {
+	k, err := Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof, err := k.ProofWithClaims("POST", "https://api.telara.dev/mediated/v1/messages?ignored=1", "token-1", map[string]any{
+		"cap_client":   "claude_code",
+		"cap_identity": "sha256:abc",
+		"jti":          "forged",
+		"htm":          "GET",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, claims := verify(t, proof, "POST", "https://api.telara.dev/mediated/v1/messages", "token-1")
+	if claims["cap_client"] != "claude_code" || claims["cap_identity"] != "sha256:abc" {
+		t.Fatalf("extra claims missing: %v", claims)
+	}
+	if claims["jti"] == "forged" || claims["htm"] != "POST" {
+		t.Fatalf("standard claims were replaced by extra claims: %v", claims)
+	}
+}

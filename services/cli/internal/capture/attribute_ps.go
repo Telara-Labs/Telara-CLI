@@ -134,8 +134,8 @@ func signPath(path string) (string, string, error) {
 	return string(out), hash, nil
 }
 
-// identifyAccepted finds the peer uid and the signed or unsigned identity.
-// A failed codesign or parent walk refuses the connection.
+// identifyAccepted finds the peer uid and the signed or unsigned identity on
+// macOS. A failed codesign or parent walk refuses the connection.
 func identifyAccepted(conn net.Conn) (int, recordedCaller, error) {
 	port, err := peerPort(conn)
 	if err != nil {

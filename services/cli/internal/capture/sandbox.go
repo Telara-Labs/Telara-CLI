@@ -169,9 +169,7 @@ func RefreshDeadline(exp time.Time) (time.Time, error) {
 // from the new expiry. A failed exchange is loud: it clears the presented
 // session and reports through onFail, which stops the proxy. It never
 // silently keeps serving with an expired session, and it never retries in
-// a tight loop. The previous StartSession helper could not do this because
-// its exchange returned no new expiry and had no failure channel, so it was
-// removed in favour of this refresher, which prepareSandbox uses.
+// a tight loop.
 // poll-exception: (e) every deadline is a token expiry, not a scan.
 type sessionRefresher struct {
 	proxy    *Proxy
@@ -398,10 +396,7 @@ func sandboxProxy(cfg SandboxConfig) (*Proxy, error) {
 	return proxy, nil
 }
 
-// dnsLookupIP is the workload resolver lookup. Tests replace it. Topic 11
-// carries the same lookup as defaultResolve in connect.go; this sandbox
-// copy keeps the workload proxy buildable on its own. Dedupe by binding
-// sandboxProxy to defaultResolve when that change lands.
+// dnsLookupIP is the workload resolver lookup. Tests replace it.
 // poll-exception: (d) a bounded wait inside one CONNECT request.
 var dnsLookupIP = func(ctx context.Context, host string) ([]net.IP, error) {
 	return net.DefaultResolver.LookupIP(ctx, "ip", host)
@@ -418,11 +413,9 @@ func resolveHost(host string) ([]net.IP, error) {
 }
 
 // platformIdentify identifies an accepted peer with the tools the host
-// actually has — this binding is the single place Topic 11's shared helper
-// replaces both branches when it lands. macOS keeps the existing
-// lsof/ps/codesign path. Linux uses /proc and runs no external binary, so
-// it works in a workload container with no codesign and no lsof. Any other
-// platform is refused by name instead of failing inside a macOS-only tool.
+// actually has. macOS uses the lsof, ps, and codesign path. Linux uses
+// /proc and runs no external binary, so it works in a workload container
+// with no codesign and no lsof. Any other platform is refused by name.
 func platformIdentify(conn net.Conn) (int, recordedCaller, error) {
 	switch runtime.GOOS {
 	case "linux":

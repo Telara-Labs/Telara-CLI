@@ -55,11 +55,16 @@ func attributeLinux(pid int, view procView) (linuxAttribution, error) {
 		return linuxAttribution{}, fmt.Errorf("pid is not positive")
 	}
 	var out linuxAttribution
+	seen := map[int]struct{}{}
 	current := pid
 	for {
 		if current <= 1 {
 			break
 		}
+		if _, ok := seen[current]; ok {
+			return linuxAttribution{}, fmt.Errorf("proc parent walk repeated pid %d", current)
+		}
+		seen[current] = struct{}{}
 		caller, ppid, err := oneProcess(current, view)
 		if err != nil {
 			return linuxAttribution{}, err

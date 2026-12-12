@@ -3,9 +3,7 @@ package schedule
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 )
 
@@ -34,7 +32,7 @@ func InstallReceiver() (Status, error) {
 	if err := os.MkdirAll(filepath.Dir(logFile), 0o700); err != nil {
 		return Status{}, fmt.Errorf("create log dir: %w", err)
 	}
-	switch runtime.GOOS {
+	switch goos {
 	case "darwin":
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -77,8 +75,8 @@ func InstallReceiver() (Status, error) {
 		if err := os.WriteFile(path, []byte(plist), 0o644); err != nil {
 			return Status{}, fmt.Errorf("write %s: %w", path, err)
 		}
-		_ = exec.Command("launchctl", "unload", path).Run()
-		if out, err := exec.Command("launchctl", "load", path).CombinedOutput(); err != nil {
+		_, _ = runCommand("launchctl", "unload", path)
+		if out, err := runCommand("launchctl", "load", path); err != nil {
 			return Status{Path: path, Platform: "darwin"}, fmt.Errorf("launchctl load failed: %w: %s", err, strings.TrimSpace(string(out)))
 		}
 		return Status{Installed: true, Path: path, Platform: "darwin"}, nil
@@ -106,25 +104,25 @@ WantedBy=default.target
 		if err := os.WriteFile(path, []byte(unit), 0o644); err != nil {
 			return Status{}, fmt.Errorf("write service unit: %w", err)
 		}
-		_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
-		if out, err := exec.Command("systemctl", "--user", "enable", "--now", ReceiverLabel+".service").CombinedOutput(); err != nil {
+		_, _ = runCommand("systemctl", "--user", "daemon-reload")
+		if out, err := runCommand("systemctl", "--user", "enable", "--now", ReceiverLabel+".service"); err != nil {
 			return Status{Path: path, Platform: "linux"}, fmt.Errorf("systemctl enable failed: %w: %s", err, strings.TrimSpace(string(out)))
 		}
 		return Status{Installed: true, Path: path, Platform: "linux"}, nil
 	}
-	return Status{Platform: runtime.GOOS}, fmt.Errorf("the receiver service is not supported on %s yet; run `telara receiver run` under your own service manager", runtime.GOOS)
+	return Status{Platform: goos}, fmt.Errorf("the receiver service is not supported on %s yet; run `telara receiver run` under your own service manager", goos)
 }
 
 // UninstallReceiver removes the receiver service. Absent is not an error.
 func UninstallReceiver() error {
-	switch runtime.GOOS {
+	switch goos {
 	case "darwin":
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return err
 		}
 		path := filepath.Join(home, "Library", "LaunchAgents", ReceiverLabel+".plist")
-		_ = exec.Command("launchctl", "unload", path).Run()
+		_, _ = runCommand("launchctl", "unload", path)
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err
 		}
@@ -133,11 +131,11 @@ func UninstallReceiver() error {
 		if err != nil {
 			return err
 		}
-		_ = exec.Command("systemctl", "--user", "disable", "--now", ReceiverLabel+".service").Run()
+		_, _ = runCommand("systemctl", "--user", "disable", "--now", ReceiverLabel+".service")
 		if err := os.Remove(filepath.Join(dir, ReceiverLabel+".service")); err != nil && !os.IsNotExist(err) {
 			return err
 		}
-		_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
+		_, _ = runCommand("systemctl", "--user", "daemon-reload")
 	}
 	return nil
 }

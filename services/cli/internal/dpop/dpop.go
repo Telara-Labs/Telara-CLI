@@ -1,5 +1,5 @@
 // Package dpop holds a client's own proof-of-possession key and signs RFC 9449
-// DPoP proofs with it (TENG-3693 G05).
+// DPoP proofs with it.
 //
 // The handoff runner proves this key when it claims a run, and Telara binds the
 // run's grant session to it. Every later call on that session must carry a proof
@@ -92,6 +92,13 @@ func (k *Key) MarshalJSON() ([]byte, error) {
 // proof made for one credential cannot be presented with another. The URL's query
 // and fragment are dropped, as RFC 9449 section 4.2 requires.
 func (k *Key) Proof(method, rawURL, accessToken string) (string, error) {
+	return k.ProofWithClaims(method, rawURL, accessToken, nil)
+}
+
+// ProofWithClaims signs a proof carrying extra claims beside the standard
+// ones. Standard claim names in extra are ignored, so an extra claim can
+// never replace the method, URL, freshness or credential binding.
+func (k *Key) ProofWithClaims(method, rawURL, accessToken string, extra map[string]any) (string, error) {
 	if k == nil || k.private == nil {
 		return "", errors.New("no DPoP key")
 	}
@@ -117,6 +124,13 @@ func (k *Key) Proof(method, rawURL, accessToken string) (string, error) {
 	if accessToken != "" {
 		sum := sha256.Sum256([]byte(accessToken))
 		claims["ath"] = base64.RawURLEncoding.EncodeToString(sum[:])
+	}
+	for name, value := range extra {
+		switch name {
+		case "jti", "htm", "htu", "iat", "ath":
+			continue
+		}
+		claims[name] = value
 	}
 	body, err := json.Marshal(claims)
 	if err != nil {

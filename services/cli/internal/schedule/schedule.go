@@ -27,6 +27,17 @@ import (
 	"strings"
 )
 
+// goos and runCommand are the two places this package touches the machine
+// beyond the user's home. Tests replace them so Install, InstallReceiver and
+// Uninstall can run for both platforms without loading a real launchd or
+// systemd unit for the developer.
+var (
+	goos       = runtime.GOOS
+	runCommand = func(name string, args ...string) ([]byte, error) {
+		return exec.Command(name, args...).CombinedOutput()
+	}
+)
+
 // Label identifies the scheduled job on every platform.
 const Label = "dev.telara.cli.scan"
 
@@ -52,28 +63,28 @@ func Install() (Status, error) {
 		return Status{}, fmt.Errorf("resolve telara binary symlink: %w", err)
 	}
 
-	switch runtime.GOOS {
+	switch goos {
 	case "darwin":
 		return installLaunchd(exe)
 	case "linux":
 		return installSystemdUser(exe)
 	default:
-		return Status{Platform: runtime.GOOS}, fmt.Errorf(
+		return Status{Platform: goos}, fmt.Errorf(
 			"unattended scanning is not supported on %s yet; run `telara scan` manually or deploy it via your MDM",
-			runtime.GOOS)
+			goos)
 	}
 }
 
 // Uninstall removes the recurring scan. Absent is not an error.
 func Uninstall() error {
-	switch runtime.GOOS {
+	switch goos {
 	case "darwin":
 		path, err := launchdPlistPath()
 		if err != nil {
 			return err
 		}
 		// Best effort: unload first so a running job stops, then remove.
-		_ = exec.Command("launchctl", "unload", path).Run()
+		_, _ = runCommand("launchctl", "unload", path)
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("remove %s: %w", path, err)
 		}
@@ -83,13 +94,13 @@ func Uninstall() error {
 		if err != nil {
 			return err
 		}
-		_ = exec.Command("systemctl", "--user", "disable", "--now", Label+".timer").Run()
+		_, _ = runCommand("systemctl", "--user", "disable", "--now", Label+".timer")
 		for _, name := range []string{Label + ".timer", Label + ".service"} {
 			if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
 				return fmt.Errorf("remove %s: %w", name, err)
 			}
 		}
-		_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
+		_, _ = runCommand("systemctl", "--user", "daemon-reload")
 		return nil
 	default:
 		return nil
@@ -98,7 +109,7 @@ func Uninstall() error {
 
 // Current reports whether a recurring scan is installed.
 func Current() Status {
-	switch runtime.GOOS {
+	switch goos {
 	case "darwin":
 		path, err := launchdPlistPath()
 		if err != nil {
@@ -119,7 +130,7 @@ func Current() Status {
 		}
 		return Status{Platform: "linux", Path: path}
 	default:
-		return Status{Platform: runtime.GOOS, Detail: "unsupported"}
+		return Status{Platform: goos, Detail: "unsupported"}
 	}
 }
 
@@ -200,8 +211,8 @@ func installLaunchd(exe string) (Status, error) {
 		return Status{}, fmt.Errorf("write %s: %w", path, err)
 	}
 	// Reload so the change takes effect without requiring a logout.
-	_ = exec.Command("launchctl", "unload", path).Run()
-	if out, err := exec.Command("launchctl", "load", path).CombinedOutput(); err != nil {
+	_, _ = runCommand("launchctl", "unload", path)
+	if out, err := runCommand("launchctl", "load", path); err != nil {
 		return Status{Path: path, Platform: "darwin"},
 			fmt.Errorf("launchctl load failed: %w: %s", err, strings.TrimSpace(string(out)))
 	}
@@ -249,8 +260,8 @@ WantedBy=timers.target
 		return Status{}, fmt.Errorf("write timer unit: %w", err)
 	}
 
-	_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
-	if out, err := exec.Command("systemctl", "--user", "enable", "--now", Label+".timer").CombinedOutput(); err != nil {
+	_, _ = runCommand("systemctl", "--user", "daemon-reload")
+	if out, err := runCommand("systemctl", "--user", "enable", "--now", Label+".timer"); err != nil {
 		return Status{Path: filepath.Join(dir, Label+".timer"), Platform: "linux"},
 			fmt.Errorf("systemctl enable failed: %w: %s", err, strings.TrimSpace(string(out)))
 	}

@@ -1,6 +1,7 @@
 package capture
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -8,7 +9,17 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
+
+// defaultResolve is the DNS resolver the real commands wire into Proxy.
+// It resolves a name once with the system resolver, bounded by a context
+// deadline, so DialTarget can dial the returned IP instead of the name.
+func defaultResolve(host string) ([]net.IP, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return net.DefaultResolver.LookupIP(ctx, "ip", host)
+}
 
 // destinationBlockedBody is the only CONNECT refusal body the plan names.
 const destinationBlockedBody = `{"error":{"code":"destination_blocked"}}`

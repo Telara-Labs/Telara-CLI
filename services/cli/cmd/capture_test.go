@@ -392,6 +392,7 @@ func TestCaptureStatus_ShowsThePinAndAClosedClass(t *testing.T) {
 }
 
 func TestCaptureRunPassesTheWaitProfileToTheProxy(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	previousRevoked, previousLoop, previousListen := captureRevoked, captureProfileLoop, captureListen
 	t.Cleanup(func() {
 		captureRevoked, captureProfileLoop, captureListen = previousRevoked, previousLoop, previousListen
@@ -406,10 +407,13 @@ func TestCaptureRunPassesTheWaitProfileToTheProxy(t *testing.T) {
 		<-ctx.Done()
 		return nil
 	}
-	captureListen = func(_ context.Context, updates <-chan capture.ProfileUpdate) error {
+	captureListen = func(_ context.Context, updates <-chan capture.ProfileUpdate, cfg capture.LaptopConfig) error {
 		got := <-updates
 		if got.Version != "v9" || string(got.Raw) != string(raw) {
 			t.Fatalf("profile %s %s", got.Version, got.Raw)
+		}
+		if cfg.APIURL == "" {
+			t.Fatal("the real command passed no API URL to the proxy")
 		}
 		return nil
 	}
