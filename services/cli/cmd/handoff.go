@@ -2,11 +2,17 @@ package cmd
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"syscall"
 	"time"
 
@@ -176,5 +182,217 @@ func init() {
 	handoffRunnerRunCmd.Flags().DurationVar(&handoffRunnerBeat, "heartbeat", 30*time.Second, "how often a running run is reported to keep its session and grant fresh (at most 30s, so Telara does not end the run as abandoned); a stop arrives on the held wait, within about 15s plus one heartbeat")
 	handoffRunnerCmd.AddCommand(handoffRunnerSetupCmd, handoffRunnerLoginCmd, handoffRunnerCheckCmd, handoffRunnerRunCmd)
 	handoffCmd.AddCommand(handoffRunnerCmd)
+	handoffRequestCmd.Flags().StringVar(&handoffRequestFlags.brief, "brief", "", "JSON file in the telara_handoff_request input schema, or - for standard input")
+	handoffRequestCmd.Flags().StringVar(&handoffRequestFlags.requestID, "request-id", "", "UUID that identifies this request")
+	handoffRequestCmd.Flags().StringVar(&handoffRequestFlags.person, "to-person", "", "User ID of the person being asked")
+	handoffRequestCmd.Flags().StringVar(&handoffRequestFlags.team, "to-team", "", "Team ID being asked")
+	handoffRequestCmd.Flags().StringVar(&handoffRequestFlags.task, "task", "", "UUID of the tracked task")
+	handoffRequestCmd.Flags().BoolVar(&handoffRequestFlags.json, "json", false, "Print the raw result")
+	handoffCmd.AddCommand(handoffRequestCmd)
 	rootCmd.AddCommand(handoffCmd)
+}
+
+const (
+	handoffBriefMaxBytes  = 64 << 10
+	handoffExitRefused    = 2
+	handoffRequestTimeout = 2 * time.Minute
+)
+
+type handoffRequestOptions struct {
+	brief, requestID, person, team, task string
+	json                                 bool
+}
+
+var (
+	handoffRequestFlags handoffRequestOptions
+	handoffExit         = os.Exit
+)
+
+var handoffRequestCmd = &cobra.Command{
+	Use:   "request",
+	Short: "Ask a person or team, or let organization rules choose",
+	Args:  cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		arguments, requestID, err := handoffRequestArguments(handoffRequestFlags, cmd.InOrStdin())
+		if err != nil {
+			return err
+		}
+		key, err := auth.LoadMCPKey(prefs.APIURL)
+		if err != nil {
+			return errors.New("not signed in to Telara on this machine (run: telara login, then telara install)")
+		}
+		ctx := cmd.Context()
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		ctx, cancel := context.WithTimeout(ctx, handoffRequestTimeout)
+		defer cancel()
+		if handoffRequestFlags.requestID == "" {
+			fmt.Fprintln(cmd.ErrOrStderr(), "Request ID "+requestID)
+		}
+		caller := &mcpCaller{endpoint: streamableDefaultMCPURL(), key: key, http: publishHTTPClient()}
+		code, err := sendHandoffRequest(ctx, caller, arguments, handoffRequestFlags.json, cmd.OutOrStdout())
+		if err != nil {
+			return &verbatimError{fmt.Errorf("%w. Retry with --request-id %s", err, requestID)}
+		}
+		if code != 0 {
+			handoffExit(code)
+		}
+		return nil
+	},
+}
+
+var handoffRequestIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+func newHandoffRequestID() (string, error) {
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return "", fmt.Errorf("create a request ID: %w", err)
+	}
+	id[6] = id[6]&0x0f | 0x40
+	id[8] = id[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:]), nil
+}
+
+func handoffRequestArguments(options handoffRequestOptions, stdin io.Reader) (map[string]any, string, error) {
+	requestID := options.requestID
+	if requestID == "" {
+		generated, err := newHandoffRequestID()
+		if err != nil {
+			return nil, "", err
+		}
+		requestID = generated
+	} else if !handoffRequestIDPattern.MatchString(requestID) || requestID == "00000000-0000-0000-0000-000000000000" {
+		return nil, "", errors.New("--request-id must be a UUID")
+	}
+	if options.person != "" && options.team != "" {
+		return nil, "", errors.New("give --to-person or --to-team, not both")
+	}
+	source := stdin
+	switch options.brief {
+	case "":
+		return nil, "", errors.New("--brief is required")
+	case "-":
+	default:
+		file, err := os.Open(options.brief)
+		if err != nil {
+			return nil, "", fmt.Errorf("read the brief file: %w", err)
+		}
+		defer file.Close()
+		source = file
+	}
+	raw, err := io.ReadAll(io.LimitReader(source, handoffBriefMaxBytes+1))
+	if err != nil {
+		return nil, "", fmt.Errorf("read the brief: %w", err)
+	}
+	if len(raw) > handoffBriefMaxBytes {
+		return nil, "", fmt.Errorf("the brief is over the %d byte limit", handoffBriefMaxBytes)
+	}
+	if strings.TrimSpace(string(raw)) == "" {
+		return nil, "", errors.New("the brief is empty")
+	}
+	var arguments map[string]any
+	if err := json.Unmarshal(raw, &arguments); err != nil || arguments == nil {
+		return nil, "", errors.New("the brief must be one JSON object")
+	}
+	arguments["request_id"] = requestID
+	arguments["source"] = "cli"
+	if options.task != "" {
+		arguments["task_id"] = options.task
+	}
+	if options.person != "" {
+		arguments["target_person_id"] = options.person
+		delete(arguments, "target_team_id")
+	}
+	if options.team != "" {
+		arguments["target_team_id"] = options.team
+		delete(arguments, "target_person_id")
+	}
+	person, _ := arguments["target_person_id"].(string)
+	team, _ := arguments["target_team_id"].(string)
+	if person != "" || team != "" {
+		delete(arguments, "route")
+	} else if arguments["route"] == nil {
+		arguments["route"] = map[string]any{}
+	}
+	return arguments, requestID, nil
+}
+
+func sendHandoffRequest(ctx context.Context, caller *mcpCaller, arguments map[string]any, rawJSON bool, out io.Writer) (int, error) {
+	if err := caller.initialize(ctx); err != nil {
+		return 0, err
+	}
+	raw, err := caller.rpc(ctx, "tools/call", map[string]any{"name": "telara_handoff_request", "arguments": arguments})
+	if err != nil {
+		return 0, err
+	}
+	var result struct {
+		IsError bool `json:"isError"`
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+		Structured struct {
+			Status     string `json:"status"`
+			Reason     string `json:"reason_code"`
+			Root       string `json:"root_task_id"`
+			Decision   string `json:"decision_id"`
+			Assignment string `json:"assignment_id"`
+			WorkRoot   string `json:"root_work_id"`
+			Work       string `json:"work_id"`
+			ErrorCode  string `json:"error_code"`
+			Candidates []struct {
+				Person   string `json:"person_id"`
+				Name     string `json:"destination_name"`
+				Eligible bool   `json:"eligible"`
+				Why      string `json:"ineligible_reason"`
+			} `json:"candidates"`
+		} `json:"structuredContent"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return 0, fmt.Errorf("read the result: %w", err)
+	}
+	structured := result.Structured
+	code := 0
+	switch {
+	case result.IsError, structured.Status == "refused", structured.Status == "needs_choice":
+		code = handoffExitRefused
+	case structured.Status != "routed_offer" && structured.Status != "awaiting_review":
+		return 0, errors.New("the gateway returned no handoff result")
+	}
+	if rawJSON {
+		fmt.Fprintln(out, string(raw))
+		return code, nil
+	}
+	if result.IsError {
+		if structured.ErrorCode == "idempotency_conflict" {
+			fmt.Fprintln(out, "This request ID was already used with different content.")
+		}
+		for _, content := range result.Content {
+			fmt.Fprintln(out, content.Text)
+		}
+		return code, nil
+	}
+	root := structured.Root
+	if root == "" {
+		root = structured.WorkRoot
+	}
+	switch structured.Status {
+	case "refused":
+		fmt.Fprintln(out, "Refused "+structured.Reason)
+	default:
+		fmt.Fprintln(out, structured.Status)
+	}
+	for _, line := range [][2]string{{"Root", root}, {"Decision", structured.Decision}, {"Assignment", structured.Assignment}, {"Work", structured.Work}} {
+		if line[1] != "" {
+			fmt.Fprintln(out, line[0]+" "+line[1])
+		}
+	}
+	for i, candidate := range structured.Candidates {
+		state := "eligible"
+		if !candidate.Eligible {
+			state = "not eligible " + candidate.Why
+		}
+		fmt.Fprintf(out, "%d. %s %s %s\n", i+1, candidate.Name, candidate.Person, state)
+	}
+	return code, nil
 }
