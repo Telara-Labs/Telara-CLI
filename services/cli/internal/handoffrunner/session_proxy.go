@@ -1,14 +1,17 @@
 package handoffrunner
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"sync"
 	"time"
 
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/api"
@@ -32,6 +35,12 @@ type sessionProxy struct {
 	listener   net.Listener
 	server     *http.Server
 	logf       func(string, ...any)
+
+	workspace *workspaceTools
+	transport http.RoundTripper
+
+	attached     chan struct{}
+	attachedOnce sync.Once
 }
 
 // startSessionProxy serves one run's attachment on 127.0.0.1 until close.
@@ -61,7 +70,7 @@ func startSessionProxy(mcpURL, credential string, key *dpop.Key, transport http.
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
-	p := &sessionProxy{target: target, credential: credential, key: key, local: base64.RawURLEncoding.EncodeToString(token), listener: ln, logf: logf}
+	p := &sessionProxy{target: target, credential: credential, key: key, local: base64.RawURLEncoding.EncodeToString(token), listener: ln, logf: logf, attached: make(chan struct{}), transport: transport}
 	forward := &httputil.ReverseProxy{
 		Rewrite:       p.rewrite,
 		Transport:     transport,
@@ -80,6 +89,18 @@ func startSessionProxy(mcpURL, credential string, key *dpop.Key, transport http.
 		if !p.authorized(r) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
+		}
+		p.attachedOnce.Do(func() { close(p.attached) })
+		if p.workspace != nil && r.Method == http.MethodPost {
+			body, err := io.ReadAll(io.LimitReader(r.Body, maxSessionRequest+1))
+			if err != nil || len(body) > maxSessionRequest {
+				http.Error(w, "unreadable request", http.StatusBadRequest)
+				return
+			}
+			if p.workspace.serve(w, r, body, p.send) {
+				return
+			}
+			r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
 		}
 		forward.ServeHTTP(w, r)
 	}), ReadHeaderTimeout: 10 * time.Second}
@@ -117,6 +138,14 @@ func (p *sessionProxy) rewrite(pr *httputil.ProxyRequest) {
 		return
 	}
 	out.Header.Set(dpop.Header, proof)
+}
+
+func (p *sessionProxy) send(in *http.Request, body []byte) (*http.Response, error) {
+	out := in.Clone(in.Context())
+	out.Body, out.ContentLength, out.RequestURI = io.NopCloser(bytes.NewReader(body)), int64(len(body)), ""
+	out.Header.Del("Accept-Encoding")
+	p.rewrite(&httputil.ProxyRequest{In: in, Out: out})
+	return p.transport.RoundTrip(out)
 }
 
 // close ends the attachment. Codex's token stops working with it.

@@ -6,6 +6,8 @@ import "os/exec"
 
 const confinementName = "bubblewrap"
 
+const confinementLimitsNetwork = false
+
 // confinementAvailable is bubblewrap when it is installed. Without it the runner
 // starts Codex only after proving its native tools are off, and says the process
 // itself is not confined.
@@ -37,3 +39,5 @@ func confineCommand(cmd *exec.Cmd, c *confinement) (string, error) {
 	cmd.Args = append(bwrapArgs(c), cmd.Args[1:]...)
 	return confinementName, nil
 }
+
+func confinementPolicy() string { return "private pid, ipc and uts namespaces, read-only libraries" }

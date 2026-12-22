@@ -19,6 +19,7 @@ import (
 	"github.com/spf13/cobra"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/api"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/auth"
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/dpop"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/handoffrunner"
 )
 
@@ -93,11 +94,13 @@ var handoffRunnerSetupCmd = &cobra.Command{
 }
 
 var handoffRunnerLoginCmd = &cobra.Command{
-	Use:   "login",
+	Use:   "login [program]",
+	Args:  cobra.MaximumNArgs(1),
 	Short: "Sign in to Codex inside the runner's own isolated home",
-	Long: `Runs "codex login" with the runner's own Codex home, so the runner uses your
-Codex account without your everyday Codex configuration. Your Codex login stays
-on this machine; Telara never receives it.`,
+	Long: `Runs "codex login" with the runner's own Codex home, or "<program> login" for an
+enrolled program with that program's own isolated home, so the runner uses your
+account without your everyday configuration. Your sign-in stays on this machine;
+Telara never receives it.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		r, err := handoffRunner()
 		if err != nil {
@@ -106,10 +109,16 @@ on this machine; Telara never receives it.`,
 		if err := r.PrepareHome(); err != nil {
 			return err
 		}
-		login := exec.Command(handoffRunnerCodexBin, "login")
+		var login *exec.Cmd
+		if len(args) == 1 {
+			if login, err = r.AgentLogin(args[0]); err != nil {
+				return err
+			}
+		} else {
+			login = exec.Command(handoffRunnerCodexBin, "login")
+			login.Env = append(os.Environ(), "CODEX_HOME="+r.CodexHome())
+		}
 		login.Stdin, login.Stdout, login.Stderr = os.Stdin, os.Stdout, os.Stderr
-		// CODEX_HOME is Codex's own variable, set for this child process only.
-		login.Env = append(os.Environ(), "CODEX_HOME="+r.CodexHome())
 		return login.Run()
 	},
 }
@@ -133,6 +142,118 @@ model directly, and every native attempt is refused.`,
 			return err
 		}
 		return r.Check(os.Stdout)
+	},
+}
+
+var handoffRunnerEnrollCmd = &cobra.Command{
+	Use:   "enroll <program> <absolute path>",
+	Short: "Allow the runner to start an agent program installed on this device",
+	Args:  cobra.ExactArgs(2),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		r, err := handoffRunner()
+		if err != nil {
+			return err
+		}
+		if err := r.Enroll(args[0], args[1]); err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stdout, "Enrolled %s: %s\n", args[0], args[1])
+		return nil
+	},
+}
+
+func handoffDevice() (*api.Client, *dpop.Key, error) {
+	client, err := receiverClient(false)
+	if err != nil {
+		return nil, nil, err
+	}
+	key, ok := client.Prover.(*dpop.Key)
+	if !ok {
+		return nil, nil, errors.New("the device has no receiver key")
+	}
+	client.HTTPClient.Timeout = 60 * time.Second
+	return client, key, nil
+}
+
+func reportRepositories(ctx context.Context, r *handoffrunner.Runner) {
+	device, deviceKey, err := handoffDevice()
+	if err == nil {
+		r.Device, r.DeviceKey = device, deviceKey
+		err = r.ReportWorkspaces(ctx)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Recorded on this device. Telara was not told yet, and the running runner sends it: %v\n", err)
+	}
+}
+
+var handoffRunnerRepositoryCmd = &cobra.Command{
+	Use:   "repository",
+	Short: "Repositories on this device that handoffs may read",
+}
+
+var handoffRunnerRepositoryAddCmd = &cobra.Command{
+	Use:   "add <path>",
+	Short: "Enroll a repository and record your consent that the agent reads its files",
+	Long: `Enrolls a git working tree on this device. For a handoff placed here the runner
+copies the tracked and untracked files that git does not ignore, without secret
+files, and the agent reads that copy through Telara under your own vendor login.
+Proposed changes come back as a patch for you to review. Telara receives the
+remote URL, the head commit and whether there are uncommitted changes, never file
+names or content.`,
+	Args: cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		r, err := handoffRunner()
+		if err != nil {
+			return err
+		}
+		added, err := r.AddRepository(cmd.Context(), args[0])
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stdout, "Enrolled %s (%s). An agent doing your handed-off work can read its files under your own vendor login.\n", added.Path, added.RemoteURL)
+		reportRepositories(cmd.Context(), r)
+		return nil
+	},
+}
+
+var handoffRunnerRepositoryRemoveCmd = &cobra.Command{
+	Use:   "remove <path>",
+	Short: "Withdraw a repository",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		r, err := handoffRunner()
+		if err != nil {
+			return err
+		}
+		if err := r.RemoveRepository(args[0]); err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stdout, "Withdrew %s.\n", args[0])
+		reportRepositories(cmd.Context(), r)
+		return nil
+	},
+}
+
+var handoffRunnerRepositoryListCmd = &cobra.Command{
+	Use:   "list",
+	Short: "Enrolled repositories",
+	Args:  cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		r, err := handoffRunner()
+		if err != nil {
+			return err
+		}
+		repositories, err := r.Repositories()
+		if err != nil {
+			return err
+		}
+		if len(repositories) == 0 {
+			fmt.Fprintln(os.Stdout, "No repositories enrolled. Add one with: telara handoff runner repository add <path>")
+		}
+		for _, repository := range repositories {
+			fmt.Fprintf(os.Stdout, "%s\t%s\tconsented %s\n", repository.Path, repository.RemoteURL, repository.ConsentAt.Format(time.RFC3339))
+		}
+		return nil
 	},
 }
 
@@ -162,6 +283,11 @@ var handoffRunnerRunCmd = &cobra.Command{
 		client.Prover = key
 		r.Control = client
 		r.Key = key
+		if device, deviceKey, deviceErr := handoffDevice(); deviceErr != nil {
+			fmt.Fprintf(os.Stderr, "handoff runner: repository work is not available: %v\n", deviceErr)
+		} else {
+			r.Device, r.DeviceKey = device, deviceKey
+		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		if handoffRunnerOnce {
@@ -172,7 +298,7 @@ var handoffRunnerRunCmd = &cobra.Command{
 }
 
 func init() {
-	for _, c := range []*cobra.Command{handoffRunnerSetupCmd, handoffRunnerLoginCmd, handoffRunnerCheckCmd, handoffRunnerRunCmd} {
+	for _, c := range []*cobra.Command{handoffRunnerSetupCmd, handoffRunnerLoginCmd, handoffRunnerCheckCmd, handoffRunnerEnrollCmd, handoffRunnerRunCmd} {
 		c.Flags().StringVar(&handoffRunnerDir, "dir", "", "the runner's own directory (default ~/.telara/handoff-runner)")
 		c.Flags().StringVar(&handoffRunnerCodexBin, "codex-bin", "codex", "the codex program")
 	}
@@ -180,7 +306,12 @@ func init() {
 	handoffRunnerRunCmd.Flags().BoolVar(&handoffRunnerOnce, "once", false, "serve the waiting runs and exit")
 	handoffRunnerRunCmd.Flags().DurationVar(&handoffRunnerInterval, "interval", 15*time.Second, "how often to list runs when the wait is unavailable or has failed (Telara normally wakes the runner, with a 5 minute fallback)")
 	handoffRunnerRunCmd.Flags().DurationVar(&handoffRunnerBeat, "heartbeat", 30*time.Second, "how often a running run is reported to keep its session and grant fresh (at most 30s, so Telara does not end the run as abandoned); a stop arrives on the held wait, within about 15s plus one heartbeat")
-	handoffRunnerCmd.AddCommand(handoffRunnerSetupCmd, handoffRunnerLoginCmd, handoffRunnerCheckCmd, handoffRunnerRunCmd)
+	for _, c := range []*cobra.Command{handoffRunnerRepositoryAddCmd, handoffRunnerRepositoryRemoveCmd, handoffRunnerRepositoryListCmd} {
+		c.Flags().StringVar(&handoffRunnerDir, "dir", "", "the runner's own directory (default ~/.telara/handoff-runner)")
+		handoffRunnerRepositoryCmd.AddCommand(c)
+	}
+	handoffRunnerCmd.AddCommand(handoffRunnerRepositoryCmd)
+	handoffRunnerCmd.AddCommand(handoffRunnerSetupCmd, handoffRunnerLoginCmd, handoffRunnerCheckCmd, handoffRunnerEnrollCmd, handoffRunnerRunCmd)
 	handoffCmd.AddCommand(handoffRunnerCmd)
 	handoffRequestCmd.Flags().StringVar(&handoffRequestFlags.brief, "brief", "", "JSON file in the telara_handoff_request input schema, or - for standard input")
 	handoffRequestCmd.Flags().StringVar(&handoffRequestFlags.requestID, "request-id", "", "UUID that identifies this request")

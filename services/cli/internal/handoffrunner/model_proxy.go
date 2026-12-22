@@ -47,6 +47,7 @@ type modelProxy struct {
 
 	mu     sync.Mutex
 	armed  bool
+	hosted bool
 	grant  []string
 	probes map[string]chan []toolRef
 }
@@ -135,6 +136,46 @@ func (p *modelProxy) arm(grantTools []string, upstream string) error {
 	return nil
 }
 
+func (p *modelProxy) armWithoutHostedTools(upstream string) error {
+	if upstream == "" {
+		return errors.New("the model upstream must be an absolute https URL")
+	}
+	if err := p.arm(nil, upstream); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.hosted = true
+	return nil
+}
+
+func checkNoHostedTools(body map[string]any) error {
+	for _, key := range []string{"mcp_servers", "web_search_options"} {
+		if _, ok := body[key]; ok {
+			return fmt.Errorf("the model request asks the model provider to use %s", key)
+		}
+	}
+	raw, ok := body["tools"]
+	if !ok || raw == nil {
+		return nil
+	}
+	tools, ok := raw.([]any)
+	if !ok {
+		return errors.New("the model request's tools cannot be read")
+	}
+	for _, entry := range tools {
+		tool, ok := entry.(map[string]any)
+		if !ok {
+			return errors.New("the model request's tools cannot be read")
+		}
+		kind, present := tool["type"]
+		if present && kind != "function" && kind != "custom" {
+			return fmt.Errorf("the model request offers a tool the model provider runs itself (%v)", kind)
+		}
+	}
+	return nil
+}
+
 // expectProbe marks a thread as a probe and returns where its tools arrive.
 func (p *modelProxy) expectProbe(threadID string) <-chan []toolRef {
 	ch := make(chan []toolRef, 1)
@@ -199,7 +240,7 @@ func (p *modelProxy) serve(w http.ResponseWriter, r *http.Request, forward http.
 
 	p.mu.Lock()
 	probe, isProbe := p.probes[thread]
-	armed, grant, upstream := p.armed, p.grant, p.upstream
+	armed, hosted, grant, upstream := p.armed, p.hosted, p.grant, p.upstream
 	p.mu.Unlock()
 	if isProbe && thread != "" && r.Method == http.MethodPost && body != nil {
 		select {
@@ -214,7 +255,11 @@ func (p *modelProxy) serve(w http.ResponseWriter, r *http.Request, forward http.
 		http.Error(w, "the runner has not checked this thread's tools", http.StatusForbidden)
 		return
 	}
-	if err := checkToolSurface(visible, grant); err != nil {
+	check := func() error { return checkToolSurface(visible, grant) }
+	if hosted {
+		check = func() error { return checkNoHostedTools(body) }
+	}
+	if err := check(); err != nil {
 		p.logf("model proxy: refused a model request: %v", err)
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return

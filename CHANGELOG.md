@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The handoff runner can start agent programs other than Codex. `telara handoff runner enroll <program> <absolute path>` allows one installed program, and `telara handoff runner login <program>` signs it in with its own isolated home (TENG-4610).
+- Added `telara handoff runner repository add|remove|list`. An agent doing handed-off work reads a copy of an enrolled repository without its secret files or anything git ignores, and its changes come back as a patch to review. Telara receives the remote URL, the head commit and whether there are uncommitted changes, never file names or content (TENG-4610).
 - Added `telara handoff request`, which asks Telara to suggest who should take a piece of work. It sends the task and your question to your organization's handoff policy, and a person still accepts the suggestion before anything is handed over (TENG-4605).
 - `telara kubernetes login <resource>` makes a kubectl context for a cluster behind a connector current, with a credential kubectl asks the CLI for; `telara kubernetes logout` restores the context before it.
 - `telara ssh config <resource>` adds one host to your own ssh configuration.

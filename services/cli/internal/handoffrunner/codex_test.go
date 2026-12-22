@@ -10,12 +10,14 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -236,5 +238,280 @@ func TestGuardNamesUnexpectedServer(t *testing.T) {
 	}
 	if err := checkOnlyGrantServer(map[string]any{"data": []any{map[string]any{"name": AttachmentName}}}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+const syntheticAgentSource = `package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+)
+
+func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--version" {
+		fmt.Println("synthetic 1.2.3")
+		return
+	}
+	mode, session := os.Args[1], os.Args[2]
+	if mode == "attach" {
+		request, err := http.NewRequest(http.MethodPost, os.Args[3], nil)
+		if err != nil {
+			os.Exit(1)
+		}
+		request.Header.Set("Authorization", os.Args[4])
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			os.Exit(1)
+		}
+		_ = response.Body.Close()
+		mode = "lines"
+	}
+	in := bufio.NewScanner(os.Stdin)
+	out := json.NewEncoder(os.Stdout)
+	read := func() map[string]any {
+		if !in.Scan() {
+			os.Exit(1)
+		}
+		m := map[string]any{}
+		_ = json.Unmarshal(in.Bytes(), &m)
+		return m
+	}
+	switch mode {
+	case "lines", "other-session", "unknown", "eof":
+		_ = out.Encode(map[string]any{"type": "ready", "session": session})
+		got := read()
+		switch mode {
+		case "other-session":
+			session = "someone-else"
+		case "unknown":
+			_ = out.Encode(map[string]any{"type": "surprise", "session": session})
+			read()
+			return
+		case "eof":
+			return
+		}
+		_ = out.Encode(map[string]any{"type": "done", "session": session, "echo": got["text"]})
+	case "jsonrpc":
+		init := read()
+		_ = out.Encode(map[string]any{"jsonrpc": "2.0", "id": init["id"], "result": map[string]any{"sessionId": "s-1"}})
+		turn := read()
+		_ = out.Encode(map[string]any{"jsonrpc": "2.0", "id": turn["id"], "result": map[string]any{}})
+		_ = out.Encode(map[string]any{"jsonrpc": "2.0", "id": 90, "method": "permission/request"})
+		answer := read()
+		_ = out.Encode(map[string]any{"jsonrpc": "2.0", "method": "completed", "params": map[string]any{"denied": answer["error"] != nil}})
+	case "tagged":
+		init := read()
+		_ = out.Encode(map[string]any{"type": "control_response", "request_id": init["request_id"], "session": session})
+		read()
+		_ = out.Encode(map[string]any{"type": "result", "session": session, "status": "error"})
+	}
+	read()
+}
+`
+
+func buildSyntheticAgent(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	source := filepath.Join(dir, "main.go")
+	if err := os.WriteFile(source, []byte(syntheticAgentSource), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "agent")
+	build := exec.Command("go", "build", "-o", bin, source)
+	build.Stderr = os.Stderr
+	if err := build.Run(); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+func syntheticSpec(mode string) string {
+	common := `"model_upstream":"https://model.invalid","executable":"agent","argv_template":["` + mode + `","{{session_id}}"],"delimiter":"newline","version_args":["--version"],"binary_version":"1.2.3","max_pending_turns":1,"max_frame_bytes":4096,"max_inflight_frames":4,"startup_timeout_seconds":20`
+	switch mode {
+	case "jsonrpc":
+		return `{` + strings.Replace(common, `,"{{session_id}}"`, `,"x"`, 1) + `,"protocol":"request_id_json_rpc","rpc_envelope":"jsonrpc_2_0","session_id":{"source":"response","init_path":"result.sessionId"},"frames":[{"kind":"initialize","direction":"stdin","method":"init"},{"kind":"input","direction":"stdin","method":"turn","payload_template":{"text":"{{input}}"}},{"kind":"notification","direction":"stdout","method":"completed"}],"terminal_predicates":[{"outcome":"succeeded","event_type":"completed","match_all":[{"path":"params.denied","operator":"eq","value":true}]}]}`
+	case "tagged":
+		return `{` + common + `,"protocol":"request_id_json_rpc","rpc_envelope":"tagged_json","frame_type_path":"type","request_id_path":"request_id","method_path":"request.subtype","params_path":"request","session_id":{"source":"generated","event_path":"session"},"frames":[{"kind":"initialize","direction":"stdin","type_value":"control_request","method":"initialize"},{"kind":"input","direction":"stdin","type_value":"user","payload_template":{"text":"{{input}}"}},{"kind":"response","direction":"stdout","type_value":"control_response"},{"kind":"notification","direction":"stdout","type_value":"result"}],"terminal_predicates":[{"outcome":"failed","event_type":"result","match_all":[{"path":"status","operator":"eq","value":"error"}]}]}`
+	}
+	return `{` + common + `,"protocol":"json_lines","frame_type_path":"type","session_id":{"source":"generated","event_path":"session"},"frames":[{"kind":"input","direction":"stdin","type_value":"user","payload_template":{"text":"{{input}}"}},{"kind":"notification","direction":"stdout","type_value":"ready"},{"kind":"notification","direction":"stdout","type_value":"done"}],"startup_predicates":[{"outcome":"startup_ready","event_type":"ready"}],"terminal_predicates":[{"outcome":"succeeded","event_type":"done","match_all":[{"path":"echo","operator":"eq","value":"work"}]}]}`
+}
+
+func runSynthetic(t *testing.T, bin, mode string) (string, error) {
+	t.Helper()
+	spec, err := parseStdioSpec(syntheticSpec(mode))
+	if err != nil {
+		t.Fatal(err)
+	}
+	program, err := verifyExecutable(spec, map[string]string{"agent": bin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if err := verifyVersion(ctx, program, home, spec); err != nil {
+		t.Fatal(err)
+	}
+	attached := make(chan struct{})
+	close(attached)
+	agent, err := newStdioTransport(spec, program, stdioRoots{Home: home, Workdir: t.TempDir()}, "exec", "http://127.0.0.1:1/mcp", "Bearer local", attached, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agent.Close()
+	if _, err := agent.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if err := agent.BindAndProve(ctx); err != nil {
+		return "", err
+	}
+	if err := agent.SendFirstInput(ctx, "work"); err != nil {
+		return "", err
+	}
+	return agent.WaitTerminal(ctx)
+}
+
+func TestStdioFramingFamiliesReachTheirFinalState(t *testing.T) {
+	bin := buildSyntheticAgent(t)
+	for mode, want := range map[string]string{"lines": terminalCompleted, "jsonrpc": terminalCompleted, "tagged": terminalFailed} {
+		got, err := runSynthetic(t, bin, mode)
+		if err != nil || got != want {
+			t.Errorf("%s: got %q, %v; want %q", mode, got, err, want)
+		}
+	}
+}
+
+func TestStdioRefusesWhatItCannotTrust(t *testing.T) {
+	bin := buildSyntheticAgent(t)
+	for mode, want := range map[string]string{"other-session": "another session", "unknown": "undeclared frame", "eof": "without a final state"} {
+		got, err := runSynthetic(t, bin, mode)
+		if got != "" || err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: got %q, %v; want %q", mode, got, err, want)
+		}
+	}
+	if _, err := parseStdioSpec(`{"executable":"agent","surprise":true}`); err == nil {
+		t.Error("an unknown transport field was accepted")
+	}
+	spec, err := parseStdioSpec(syntheticSpec("lines"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := verifyExecutable(spec, map[string]string{}); err == nil {
+		t.Error("a program that was not enrolled was accepted")
+	}
+	if _, err := verifyExecutable(spec, map[string]string{"agent": "agent"}); err == nil {
+		t.Error("a relative path was accepted")
+	}
+	script := filepath.Join(t.TempDir(), "agent")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := verifyExecutable(spec, map[string]string{"agent": script}); err == nil {
+		t.Error("a shell script was accepted")
+	}
+	spec.BinaryVersion = "9.9.9"
+	if err := verifyVersion(context.Background(), bin, t.TempDir(), spec); err == nil {
+		t.Error("another version was accepted")
+	}
+}
+
+type serveControl struct {
+	Control
+	mu       sync.Mutex
+	claimed  int
+	statuses []string
+}
+
+func (c *serveControl) ClaimHandoffRun(context.Context, string) (*api.HandoffRunClaim, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.claimed++
+	return &api.HandoffRunClaim{Credential: "credential", IncarnationID: "incarnation", ExpiresAt: time.Now().Add(time.Minute), ChildTaskID: "child"}, nil
+}
+
+func (c *serveControl) GetHandoffRunInput(context.Context, string, string, api.HandoffRunAttachment) (*api.HandoffRunInput, error) {
+	return &api.HandoffRunInput{BriefJSON: "{}"}, nil
+}
+
+func (c *serveControl) ReportHandoffRun(_ context.Context, _, _, status string) (bool, string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.statuses = append(c.statuses, status)
+	return false, status, nil
+}
+
+func serveFixture(t *testing.T, transport string) (*Runner, *serveControl, api.HandoffRun) {
+	t.Helper()
+	control := &serveControl{}
+	r := &Runner{Control: control, Dir: t.TempDir(), MCPURL: "http://127.0.0.1:1/mcp", Executables: map[string]string{"agent": buildSyntheticAgent(t)}, Log: os.Stderr}
+	if err := r.PrepareHome(); err != nil {
+		t.Fatal(err)
+	}
+	key, err := r.LoadKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Key = key
+	return r, control, api.HandoffRun{ExecutionID: "execution", CatalogKey: "synthetic_agent", TransportJSON: transport, DefinitionDigest: "digest"}
+}
+
+func attachSpec() string {
+	spec := strings.Replace(syntheticSpec("lines"), `["lines","{{session_id}}"]`, `["attach","{{session_id}}","{{mcp_url}}","{{mcp_authorization}}"]`, 1)
+	return strings.Replace(spec, `{"path":"echo","operator":"eq","value":"work"}`, `{"path":"echo","operator":"exists"}`, 1)
+}
+
+func TestServeRunsAStdioAgentToCompletion(t *testing.T) {
+	r, control, run := serveFixture(t, attachSpec())
+	r.unconfined = true
+	if err := r.Serve(context.Background(), run); err != nil {
+		t.Fatal(err)
+	}
+	if control.claimed != 1 || len(control.statuses) == 0 || control.statuses[len(control.statuses)-1] != api.HandoffRunCompleted {
+		t.Fatalf("claimed %d, reported %v", control.claimed, control.statuses)
+	}
+}
+
+func TestServeRefusesAStdioAgentItCannotConfine(t *testing.T) {
+	previous := stdioConfinement
+	stdioConfinement = func() (string, bool) { return "none here", false }
+	defer func() { stdioConfinement = previous }()
+	for name, transport := range map[string]string{
+		"platform":          attachSpec(),
+		"no model endpoint": strings.Replace(attachSpec(), `"model_upstream":"https://model.invalid",`, "", 1),
+	} {
+		r, control, run := serveFixture(t, transport)
+		if err := r.Serve(context.Background(), run); !errors.Is(err, errNotConfinable) {
+			t.Errorf("%s: got %v", name, err)
+		}
+		if control.claimed != 0 {
+			t.Errorf("%s: the run was claimed", name)
+		}
+	}
+}
+
+func TestModelRequestsWithProviderRunToolsAreRefused(t *testing.T) {
+	for name, body := range map[string]string{
+		"hosted tool":  `{"tools":[{"type":"web_search"}]}`,
+		"remote tools": `{"mcp_servers":[{"url":"https://example.invalid"}]}`,
+		"unreadable":   `{"tools":{}}`,
+	} {
+		var decoded map[string]any
+		if err := json.Unmarshal([]byte(body), &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if checkNoHostedTools(decoded) == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+	var own map[string]any
+	if err := json.Unmarshal([]byte(`{"tools":[{"type":"function","name":"a"},{"name":"b"}]}`), &own); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkNoHostedTools(own); err != nil {
+		t.Error(err)
 	}
 }

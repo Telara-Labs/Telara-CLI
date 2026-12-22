@@ -57,9 +57,6 @@ func newConfinement(bin, home, workdir string, ports ...int) (*confinement, erro
 	return c, nil
 }
 
-// resolveBinary finds the codex program and follows its links to the real file.
-// A script launcher (the npm package's codex is a Node script) is refused: the
-// confinement allows the native binary's own directory, not an interpreter.
 func resolveBinary(bin string) (string, error) {
 	path := bin
 	if !filepath.IsAbs(path) {
@@ -80,7 +77,7 @@ func resolveBinary(bin string) (string, error) {
 	defer f.Close()
 	head := make([]byte, 2)
 	if n, _ := f.Read(head); n == 2 && string(head) == "#!" {
-		return "", errors.New("the codex program at " + real + " is a script launcher; point --codex-bin at the native codex binary so the runner can confine it")
+		return "", errors.New("the program at " + real + " is a script launcher; give the runner the native binary (--codex-bin, or enroll its path) so it can be confined")
 	}
 	return filepath.Abs(real)
 }

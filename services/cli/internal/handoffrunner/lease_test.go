@@ -41,7 +41,7 @@ func TestSetupRenewsTheLeaseUntilTheWatchTakesOver(t *testing.T) {
 	r := &Runner{Control: control}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	done := r.renewDuringSetup(ctx, cancel, "exec-1", "inc-1")
+	done := r.renewDuringSetup(ctx, cancel, control, "exec-1", "inc-1")
 	deadline := time.Now().Add(2 * time.Second)
 	for control.count() < 2 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
@@ -74,7 +74,7 @@ func TestSetupStopsWhenTelaraSaysStop(t *testing.T) {
 	r := &Runner{Control: control}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	done := r.renewDuringSetup(ctx, cancel, "exec-1", "inc-1")
+	done := r.renewDuringSetup(ctx, cancel, control, "exec-1", "inc-1")
 	defer done()
 	select {
 	case <-ctx.Done():

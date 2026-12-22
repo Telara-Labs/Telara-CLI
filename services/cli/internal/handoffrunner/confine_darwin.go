@@ -17,6 +17,8 @@ const sandboxExec = "/usr/bin/sandbox-exec"
 // confinementName is how the check and the log name the layer in force.
 const confinementName = "macOS sandbox-exec"
 
+const confinementLimitsNetwork = true
+
 // seatbeltProfile is the whole policy for the Codex process and everything it
 // starts. Closed by default; it allows, and nothing else:
 //   - running programs from the Codex binary's own directory only (so no shell,
@@ -95,3 +97,5 @@ func confineCommand(cmd *exec.Cmd, c *confinement) (string, error) {
 	cmd.Args = append(args, cmd.Args[1:]...)
 	return confinementName, nil
 }
+
+func confinementPolicy() string { return seatbeltProfile(nil) }

@@ -14,6 +14,11 @@ type HandoffRun struct {
 	RuntimeID      string    `json:"runtime_id"`
 	GrantExpiresAt time.Time `json:"grant_expires_at"`
 	InputDelivered bool      `json:"input_delivered"`
+
+	RepositoryID       string `json:"repository_id"`
+	DestinationVariant string `json:"destination_variant"`
+	TransportJSON      string `json:"transport_json"`
+	DefinitionDigest   string `json:"definition_digest"`
 }
 
 // HandoffRunClaim is a grant-bound session for one run. Credential is returned once
@@ -134,4 +139,76 @@ func (c *Client) WaitHandoffRuns(ctx context.Context, catalogKeys []string, vers
 		return nil, err
 	}
 	return &resp, nil
+}
+
+type HandoffWorkspace struct {
+	RemoteURL    string    `json:"remote_url,omitempty"`
+	RepositoryID string    `json:"repository_id,omitempty"`
+	HeadCommit   string    `json:"head_commit"`
+	Dirty        bool      `json:"dirty"`
+	ReportedAt   time.Time `json:"reported_at"`
+}
+
+type HandoffWorkspaceResult struct {
+	RemoteURL    string `json:"remote_url"`
+	RepositoryID string `json:"repository_id"`
+	Refusal      string `json:"refusal"`
+}
+
+type HandoffWorkspaceReport struct {
+	Results     []HandoffWorkspaceResult `json:"results"`
+	OnlineUntil time.Time                `json:"online_until"`
+}
+
+func (c *Client) ReportHandoffRunnerWorkspaces(ctx context.Context, workspaces []HandoffWorkspace) (*HandoffWorkspaceReport, error) {
+	var resp HandoffWorkspaceReport
+	body := map[string]any{"workspaces": workspaces}
+	if err := c.doProved(ctx, "POST", "/v1/cli/handoff-runner/workspaces", body, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+func (c *Client) ClaimLocalHandoffRun(ctx context.Context, executionID string, workspace HandoffWorkspace) (*HandoffRunClaim, error) {
+	var resp HandoffRunClaim
+	body := map[string]any{"workspace": workspace}
+	if err := c.doProved(ctx, "POST", "/v1/cli/handoff-runs/"+url.PathEscape(executionID)+"/claim", body, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+type HandoffRunProfile struct {
+	RuntimeVersion       string `json:"runtime_version"`
+	ConfinementDigest    string `json:"confinement_digest"`
+	EgressDigest         string `json:"egress_digest"`
+	PluginsDigest        string `json:"plugins_digest"`
+	ModelTransportDigest string `json:"model_transport_digest"`
+	AttachmentDigest     string `json:"attachment_digest"`
+}
+
+type HandoffProposedPatch struct {
+	DispositionID string `json:"disposition_id"`
+	UnifiedDiff   string `json:"unified_diff"`
+}
+
+type HandoffRunDetail struct {
+	Profile       *HandoffRunProfile    `json:"profile,omitempty"`
+	ProposedPatch *HandoffProposedPatch `json:"proposed_patch,omitempty"`
+}
+
+func (c *Client) ReportHandoffRunDetail(ctx context.Context, executionID, incarnationID, status string, detail HandoffRunDetail) (stop bool, recorded string, err error) {
+	var resp struct {
+		Stop     bool   `json:"stop"`
+		Recorded string `json:"recorded"`
+	}
+	body := struct {
+		IncarnationID string `json:"incarnation_id"`
+		Status        string `json:"status"`
+		HandoffRunDetail
+	}{incarnationID, status, detail}
+	if err := c.doProved(ctx, "POST", "/v1/cli/handoff-runs/"+url.PathEscape(executionID)+"/report", body, &resp); err != nil {
+		return false, "", err
+	}
+	return resp.Stop, resp.Recorded, nil
 }

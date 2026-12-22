@@ -336,3 +336,26 @@ func TestBubblewrapArgsExposeOnlyTheRunsPaths(t *testing.T) {
 		t.Fatalf("bwrap does not end with the binary: %v", args)
 	}
 }
+
+func TestSnapshotToolsPassToolSurface(t *testing.T) {
+	granted := []string{workspaceListTool, workspaceReadTool, workspacePatchTool}
+	offered := []any{}
+	for _, name := range granted {
+		offered = append(offered, map[string]any{"type": "function", "name": "mcp__" + AttachmentName + "__" + name})
+	}
+	visible := modelVisibleTools(map[string]any{"tools": offered})
+	if len(visible) != len(granted) {
+		t.Fatalf("visible %v", visible)
+	}
+	if err := checkToolSurface(visible, granted); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkGrantToolsOffered(visible, granted); err != nil {
+		t.Fatal(err)
+	}
+	for _, native := range []string{"exec_command", "apply_patch"} {
+		if err := checkToolSurface(append(visible, toolRef{name: native}), granted); err == nil || !strings.Contains(err.Error(), native) {
+			t.Fatalf("%s passed: %v", native, err)
+		}
+	}
+}

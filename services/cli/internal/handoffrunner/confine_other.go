@@ -15,3 +15,9 @@ func confinementAvailable() (string, bool) {
 func confineCommand(*exec.Cmd, *confinement) (string, error) {
 	return "", errNotConfinable
 }
+
+const confinementName = "none"
+
+const confinementLimitsNetwork = false
+
+func confinementPolicy() string { return "" }
