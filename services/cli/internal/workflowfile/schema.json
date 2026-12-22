@@ -1,0 +1,549 @@
+{
+ "GatewayCreateAgentDefinitionVersionBody": {
+  "fields": {
+   "agentSettings": {
+    "values": {}
+   },
+   "attachedPolicyIds": {
+    "items": {}
+   },
+   "changelog": {},
+   "createdBy": {},
+   "hitlGates": {
+    "items": {
+     "ref": "agent_serviceHITLGateConfig"
+    }
+   },
+   "investigation": {
+    "items": {
+     "ref": "agent_serviceActionConfig"
+    }
+   },
+   "mcpConfigId": {},
+   "notificationConfig": {
+    "values": {}
+   },
+   "phases": {
+    "items": {
+     "ref": "agent_serviceAgentPhase"
+    }
+   },
+   "response": {
+    "items": {
+     "ref": "agent_serviceActionConfig"
+    }
+   },
+   "responseFormats": {
+    "items": {
+     "ref": "agent_serviceResponseFormatConfig"
+    }
+   },
+   "tenantId": {},
+   "triggers": {
+    "items": {
+     "ref": "agent_serviceTriggerConfig"
+    }
+   },
+   "workflowDefinition": {
+    "ref": "agent_serviceWorkflowDefinition"
+   }
+  }
+ },
+ "agent_serviceActionConfig": {
+  "fields": {
+   "action": {
+    "items": {}
+   },
+   "credentialId": {},
+   "id": {},
+   "integration": {},
+   "name": {},
+   "parallel": {},
+   "parameters": {},
+   "timeoutSeconds": {}
+  }
+ },
+ "agent_serviceAgentDefinition": {
+  "fields": {
+   "active": {},
+   "agentSettings": {
+    "values": {}
+   },
+   "attachedPolicyIds": {
+    "items": {}
+   },
+   "canRun": {},
+   "capabilitiesEvaluated": {},
+   "catalogAgent": {},
+   "category": {},
+   "createdAt": {},
+   "createdBy": {},
+   "definedAtScopeId": {},
+   "definedAtScopeType": {},
+   "description": {},
+   "hitlGates": {
+    "items": {
+     "ref": "agent_serviceHITLGate"
+    }
+   },
+   "id": {},
+   "mcpConfigId": {},
+   "name": {},
+   "notificationConfig": {
+    "values": {}
+   },
+   "phases": {
+    "items": {
+     "ref": "agent_serviceAgentPhase"
+    }
+   },
+   "resourceId": {},
+   "responseFormats": {
+    "items": {
+     "ref": "agent_serviceResponseFormat"
+    }
+   },
+   "tags": {
+    "items": {}
+   },
+   "tenantId": {},
+   "triggers": {
+    "items": {
+     "ref": "agent_serviceTriggerConfig"
+    }
+   },
+   "updatedAt": {}
+  }
+ },
+ "agent_serviceAgentDefinitionVersion": {
+  "fields": {
+   "Number": {},
+   "agentDefinitionId": {},
+   "agentSettings": {
+    "values": {}
+   },
+   "attachedPolicyIds": {
+    "items": {}
+   },
+   "changelog": {},
+   "createdAt": {},
+   "createdBy": {},
+   "hitlGates": {
+    "items": {
+     "ref": "agent_serviceHITLGate"
+    }
+   },
+   "id": {},
+   "investigation": {
+    "items": {
+     "ref": "agent_serviceActionConfig"
+    }
+   },
+   "isActive": {},
+   "mcpConfigId": {},
+   "notificationConfig": {
+    "values": {}
+   },
+   "phases": {
+    "items": {
+     "ref": "agent_serviceAgentPhase"
+    }
+   },
+   "response": {
+    "items": {
+     "ref": "agent_serviceActionConfig"
+    }
+   },
+   "responseFormats": {
+    "items": {
+     "ref": "agent_serviceResponseFormat"
+    }
+   },
+   "status": {
+    "ref": "agent_serviceAgentDefinitionVersionStatus"
+   },
+   "tenantId": {},
+   "triggers": {
+    "items": {
+     "ref": "agent_serviceTriggerConfig"
+    }
+   },
+   "workflowDefinition": {
+    "ref": "agent_serviceWorkflowDefinition"
+   }
+  }
+ },
+ "agent_serviceAgentDefinitionVersionStatus": {},
+ "agent_serviceAgentPhase": {
+  "fields": {
+   "availableIntegrations": {
+    "items": {}
+   },
+   "availableTools": {
+    "items": {}
+   },
+   "hitlGateId": {},
+   "id": {},
+   "maxIterations": {},
+   "name": {},
+   "query": {},
+   "timeoutMinutes": {},
+   "type": {
+    "ref": "agent_serviceAgentPhaseType"
+   }
+  }
+ },
+ "agent_serviceAgentPhaseType": {},
+ "agent_serviceApprovalNodeConfig": {
+  "fields": {
+   "approverScopeId": {},
+   "approverScopeType": {},
+   "hitlGateId": {},
+   "prompt": {},
+   "requiredInputSchema": {},
+   "timeoutMinutes": {}
+  }
+ },
+ "agent_serviceBranchNodeConfig": {
+  "fields": {
+   "conditionExpression": {},
+   "defaultNodeId": {}
+  }
+ },
+ "agent_serviceCreateAgentDefinitionRequest": {
+  "fields": {
+   "agentSettings": {
+    "values": {}
+   },
+   "attachedPolicyIds": {
+    "items": {}
+   },
+   "catalogAgent": {},
+   "category": {},
+   "definedAtScopeId": {},
+   "definedAtScopeType": {},
+   "description": {},
+   "hitlGates": {
+    "items": {
+     "ref": "agent_serviceHITLGateConfig"
+    }
+   },
+   "investigation": {
+    "items": {
+     "ref": "agent_serviceActionConfig"
+    }
+   },
+   "mcpConfigId": {},
+   "name": {},
+   "notificationConfig": {
+    "values": {}
+   },
+   "phases": {
+    "items": {
+     "ref": "agent_serviceAgentPhase"
+    }
+   },
+   "response": {
+    "items": {
+     "ref": "agent_serviceActionConfig"
+    }
+   },
+   "responseFormats": {
+    "items": {
+     "ref": "agent_serviceResponseFormatConfig"
+    }
+   },
+   "tags": {
+    "items": {}
+   },
+   "tenantId": {},
+   "triggers": {
+    "items": {
+     "ref": "agent_serviceTriggerConfig"
+    }
+   },
+   "workflowDefinition": {
+    "ref": "agent_serviceWorkflowDefinition"
+   }
+  }
+ },
+ "agent_serviceDocumentParseNodeConfig": {
+  "fields": {
+   "documentId": {},
+   "inputExpression": {},
+   "mimeType": {},
+   "ocrRequiredReason": {},
+   "useOcr": {}
+  }
+ },
+ "agent_serviceHITLGate": {
+  "fields": {
+   "agentDefinitionId": {},
+   "createdAt": {},
+   "description": {},
+   "gateName": {},
+   "gateType": {},
+   "id": {},
+   "notificationConfig": {},
+   "notificationTool": {},
+   "onTimeoutAction": {},
+   "position": {},
+   "promptTemplate": {},
+   "requiredInputSchema": {},
+   "timeoutMinutes": {},
+   "updatedAt": {}
+  }
+ },
+ "agent_serviceHITLGateConfig": {
+  "fields": {
+   "description": {},
+   "gateName": {},
+   "gateType": {},
+   "notificationConfig": {},
+   "notificationTool": {},
+   "onTimeoutAction": {},
+   "position": {},
+   "promptTemplate": {},
+   "requiredInputSchema": {},
+   "timeoutMinutes": {}
+  }
+ },
+ "agent_serviceModelNodeConfig": {
+  "fields": {
+   "availableIntegrations": {
+    "items": {}
+   },
+   "availableTools": {
+    "items": {}
+   },
+   "leaseConfigJson": {},
+   "maxIterations": {},
+   "outputSchema": {},
+   "prompt": {},
+   "routingProfile": {},
+   "task": {}
+  }
+ },
+ "agent_serviceResponseFormat": {
+  "fields": {
+   "agentDefinitionId": {},
+   "condition": {},
+   "createdAt": {},
+   "description": {},
+   "enabled": {},
+   "exampleOutput": {},
+   "formatName": {},
+   "id": {},
+   "priority": {},
+   "targetTool": {},
+   "template": {},
+   "toolConfig": {},
+   "updatedAt": {}
+  }
+ },
+ "agent_serviceResponseFormatConfig": {
+  "fields": {
+   "condition": {},
+   "description": {},
+   "enabled": {},
+   "exampleOutput": {},
+   "formatName": {},
+   "priority": {},
+   "targetTool": {},
+   "template": {},
+   "toolConfig": {}
+  }
+ },
+ "agent_serviceRetryPolicy": {
+  "fields": {
+   "initialBackoffSeconds": {},
+   "maxAttempts": {},
+   "maxBackoffSeconds": {},
+   "retryOn": {
+    "items": {}
+   }
+  }
+ },
+ "agent_serviceSubflowNodeConfig": {
+  "fields": {
+   "workerDefinitionId": {},
+   "workflowDefinition": {
+    "ref": "agent_serviceWorkflowDefinition"
+   },
+   "workflowDefinitionId": {},
+   "workflowVersionNumber": {}
+  }
+ },
+ "agent_serviceToolNodeConfig": {
+  "fields": {
+   "credentialId": {},
+   "dataSourceIds": {
+    "items": {}
+   },
+   "integrationType": {},
+   "parameterSchema": {},
+   "requiredPolicyActions": {
+    "items": {}
+   },
+   "staticParameters": {},
+   "toolName": {}
+  }
+ },
+ "agent_serviceTransformNodeConfig": {
+  "fields": {
+   "language": {},
+   "paramsJson": {},
+   "program": {}
+  }
+ },
+ "agent_serviceTriggerConfig": {
+  "fields": {
+   "conditions": {
+    "items": {}
+   },
+   "credentialId": {},
+   "eventType": {},
+   "parameters": {
+    "values": {}
+   },
+   "resourceFilterType": {},
+   "resourceFilterValues": {
+    "items": {}
+   },
+   "resourceType": {},
+   "source": {},
+   "type": {}
+  }
+ },
+ "agent_serviceWorkflowBinding": {
+  "fields": {
+   "literalValue": {},
+   "name": {},
+   "required": {},
+   "sourceExpression": {},
+   "targetPath": {}
+  }
+ },
+ "agent_serviceWorkflowDefinition": {
+  "fields": {
+   "artifactDigest": {},
+   "catalogVersion": {},
+   "confirmationRequired": {},
+   "description": {},
+   "edges": {
+    "items": {
+     "ref": "agent_serviceWorkflowEdge"
+    }
+   },
+   "entryNodeId": {},
+   "id": {},
+   "inputs": {
+    "items": {
+     "ref": "agent_serviceWorkflowInput"
+    }
+   },
+   "metadata": {
+    "values": {}
+   },
+   "name": {},
+   "nodes": {
+    "items": {
+     "ref": "agent_serviceWorkflowNode"
+    }
+   },
+   "outputs": {
+    "items": {
+     "ref": "agent_serviceWorkflowOutput"
+    }
+   },
+   "packageVersion": {},
+   "publisher": {},
+   "reviewState": {
+    "ref": "agent_serviceWorkflowReviewState"
+   }
+  }
+ },
+ "agent_serviceWorkflowEdge": {
+  "fields": {
+   "conditionExpression": {},
+   "defaultEdge": {},
+   "fromNodeId": {},
+   "id": {},
+   "metadata": {
+    "values": {}
+   },
+   "toNodeId": {}
+  }
+ },
+ "agent_serviceWorkflowInput": {
+  "fields": {
+   "defaultValue": {},
+   "description": {},
+   "name": {},
+   "required": {},
+   "type": {}
+  }
+ },
+ "agent_serviceWorkflowNode": {
+  "fields": {
+   "approval": {
+    "ref": "agent_serviceApprovalNodeConfig"
+   },
+   "branch": {
+    "ref": "agent_serviceBranchNodeConfig"
+   },
+   "confirmed": {},
+   "description": {},
+   "documentParse": {
+    "ref": "agent_serviceDocumentParseNodeConfig"
+   },
+   "effectClass": {},
+   "id": {},
+   "inputBindings": {
+    "items": {
+     "ref": "agent_serviceWorkflowBinding"
+    }
+   },
+   "maySuspend": {},
+   "metadata": {
+    "values": {}
+   },
+   "model": {
+    "ref": "agent_serviceModelNodeConfig"
+   },
+   "name": {},
+   "outputBindings": {
+    "items": {
+     "ref": "agent_serviceWorkflowBinding"
+    }
+   },
+   "requiresConfirmation": {},
+   "retryPolicy": {
+    "ref": "agent_serviceRetryPolicy"
+   },
+   "subflow": {
+    "ref": "agent_serviceSubflowNodeConfig"
+   },
+   "timeoutSeconds": {},
+   "tool": {
+    "ref": "agent_serviceToolNodeConfig"
+   },
+   "transform": {
+    "ref": "agent_serviceTransformNodeConfig"
+   },
+   "type": {
+    "ref": "agent_serviceWorkflowNodeType"
+   }
+  }
+ },
+ "agent_serviceWorkflowNodeType": {},
+ "agent_serviceWorkflowOutput": {
+  "fields": {
+   "description": {},
+   "name": {},
+   "sourceExpression": {},
+   "type": {}
+  }
+ },
+ "agent_serviceWorkflowReviewState": {}
+}
