@@ -11,7 +11,9 @@
 // first sends one model request to its openai_base_url (-c on its command line),
 // offering the tools Codex would: the grant session's MCP helpers, plus the
 // native shell tool unless it was started with --disable shell_tool, and a turn
-// whose model request is refused fails. "debug models --bundled" prints a small
+// whose model request is refused fails. A brief with "fake:offline" sends no model
+// request, so a turn driven through the shipped CLI never reaches a model endpoint.
+// Thread ids are new in every process, as in Codex. "debug models --bundled" prints a small
 // catalog with a native apply_patch entry. Every call it makes and
 // everything it was given is appended to fake-codex.jsonl in its home, with the
 // Authorization header reduced to its scheme and a digest.
@@ -20,6 +22,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -47,6 +50,7 @@ type fake struct {
 	home      string
 	thread    string
 	threads   int
+	run       string
 	servers   map[string]server
 	interrupt chan struct{}
 	ended     bool
@@ -132,9 +136,8 @@ func (f *fake) threadStart(id any, params map[string]any) {
 			}
 		}
 	}
-	// Each thread/start is a new thread, as in Codex.
 	f.threads++
-	f.thread = fmt.Sprintf("fake-thread-%d", f.threads)
+	f.thread = fmt.Sprintf("fake-thread-%s-%d", f.run, f.threads)
 	f.send(map[string]any{"id": id, "result": map[string]any{"thread": map[string]any{"id": f.thread}}})
 }
 
@@ -237,7 +240,7 @@ func main() {
 		fmt.Println(`{"models":[{"slug":"fake","apply_patch_tool_type":"freeform","tool_mode":"code","multi_agent_version":"v2","experimental_supported_tools":["x"]}]}`)
 		return
 	}
-	f := &fake{out: bufio.NewWriter(os.Stdout), home: os.Getenv("CODEX_HOME"), interrupt: make(chan struct{}, 1)}
+	f := &fake{out: bufio.NewWriter(os.Stdout), home: os.Getenv("CODEX_HOME"), interrupt: make(chan struct{}, 1), run: rand.Text()}
 	f.parseArgs(os.Args[1:])
 	f.record("start", map[string]any{"args": os.Args[1:], "env": os.Environ()})
 	sc := bufio.NewScanner(os.Stdin)
@@ -294,7 +297,7 @@ func main() {
 				f.mu.Lock()
 				f.thread = thread
 				f.mu.Unlock()
-				if !f.modelRequest(thread) {
+				if !strings.Contains(text, "fake:offline") && !f.modelRequest(thread) {
 					f.send(map[string]any{"method": "turn/completed", "params": map[string]any{"threadId": thread, "turn": map[string]any{"id": "turn-1", "status": "failed"}}})
 					f.record("turn_end", map[string]any{"status": "failed", "thread": thread})
 					return
