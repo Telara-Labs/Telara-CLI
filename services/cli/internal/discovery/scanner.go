@@ -481,6 +481,15 @@ func applyValueMap(valueMap map[string]map[string]string, dest, value string) st
 // source) is used as-is, and anything else is resolved against the current
 // working directory (project scope).
 func resolveConfigPath(raw string) string {
+	for _, name := range []string{"APPDATA", "LOCALAPPDATA", "USERPROFILE"} {
+		if rest, ok := strings.CutPrefix(raw, "%"+name+"%"); ok {
+			base := os.Getenv(name)
+			if base == "" {
+				return raw
+			}
+			return filepath.Join(base, filepath.FromSlash(strings.ReplaceAll(rest, `\`, "/")))
+		}
+	}
 	if strings.HasPrefix(raw, "~/") {
 		home, err := os.UserHomeDir()
 		if err != nil || home == "" {

@@ -64,6 +64,7 @@ type DiscoveredSkill struct {
 	// same skill produce the same hash, so the logical-skill axis is derivable
 	// without the body; a changed hash is a re-review trigger.
 	ContentHash string `json:"contentHash"`
+	TreeHash    string `json:"treeHash,omitempty"`
 	// ReferencedFileCount counts sibling files shipped alongside SKILL.md
 	// (scripts, references, assets). A skill that carries executable files is a
 	// materially different risk from one that is pure prose.
@@ -295,6 +296,7 @@ func readSkillFile(skillPath string) (DiscoveredSkill, error) {
 		SkillName:           name,
 		Description:         description,
 		ContentHash:         "sha256:" + hex.EncodeToString(sum[:]),
+		TreeHash:            dirTreeHash(filepath.Dir(skillPath)),
 		ReferencedFileCount: refCount,
 		HasExecutable:       hasExec,
 		PrimitiveRef:        primitiveRef(filepath.Dir(skillPath)),

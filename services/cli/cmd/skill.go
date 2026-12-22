@@ -316,14 +316,22 @@ func runSkillShare(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Printf("Source:  %s\n\n", skill.Path)
 
-	verdict := skillshare.LocalVerdict(skill.Body)
+	verdict := skillshare.Assess(findings, skillshare.DefaultPolicy())
+	fmt.Printf("Files:   %d\n", len(skill.Files))
+	for _, path := range skillshare.Unscanned(skill) {
+		fmt.Printf("  ? %s is binary and is not scanned; a reviewer must approve it\n", path)
+	}
 	fmt.Printf("Scanning for secrets... %s\n", pluraliseFindings(len(findings)))
 	for _, f := range findings {
 		marker := "  ·"
 		if f.Severity == skillshare.SeverityCritical {
 			marker = "  !"
 		}
-		fmt.Printf("%s line %d: %s (%s)\n", marker, f.Line, f.Excerpt, f.Category)
+		where := f.Path
+		if where == "" {
+			where = "SKILL.md"
+		}
+		fmt.Printf("%s %s line %d: %s (%s)\n", marker, where, f.Line, f.Excerpt, f.Category)
 	}
 	if len(findings) > 0 {
 		fmt.Printf("\nRisk %d (threshold %d, %s)\n", verdict.Score, verdict.Threshold, verdict.PolicyVersion)
@@ -340,7 +348,14 @@ func runSkillShare(cmd *cobra.Command, args []string) error {
 	}
 
 	if dryRun {
-		fmt.Printf("Dry run — %d bytes would be uploaded. Nothing was sent.\n", len(req.Body))
+		size := len(req.Body)
+		if len(req.Files) > 0 {
+			size = 0
+			for _, f := range req.Files {
+				size += len(f.Content)
+			}
+		}
+		fmt.Printf("Dry run — %d bytes would be uploaded. Nothing was sent.\n", size)
 		return nil
 	}
 
@@ -498,12 +513,14 @@ func runSkillInstall(cmd *cobra.Command, args []string) error {
 	if detail.StalePolicyVersion {
 		fmt.Println("NOTE:    this skill's security assessment predates the current scanner rules.")
 	}
-	// Assets are counted at share time but never uploaded (see share.go), so
-	// there is nothing to install. Said plainly rather than leaving someone with
-	// a skill that references files they do not have.
-	if detail.AssetCount > 0 {
-		fmt.Printf("NOTE:    the author bundled %d asset file(s). The registry does not store them, "+
-			"so they are NOT installed.\n", detail.AssetCount)
+	if len(detail.Files) > 0 {
+		fmt.Printf("Files:   %d\n", len(detail.Files))
+		for _, f := range detail.Files {
+			fmt.Printf("  %s (%d bytes)\n", f.Path, len(f.Content))
+		}
+	} else if detail.AssetCount > 0 {
+		fmt.Printf("NOTE:    this skill was published without its files. The author's folder had "+
+			"%d more file(s), which are NOT installed.\n", detail.AssetCount)
 	}
 	printRiskVerdict(detail.Risk)
 
@@ -549,7 +566,13 @@ func installSharedSkill(ctx context.Context, registry deniedLister, detail *api.
 	}
 
 	for _, t := range targets {
-		res, werr := skillshare.WriteSkill(t.dir, detail.Name, detail.Body, detail.ContentHash, force)
+		var res *skillshare.InstallResult
+		var werr error
+		if len(detail.Files) > 0 {
+			res, werr = skillshare.WriteSkillTree(t.dir, detail.Name, detail.Files, detail.ContentHash, detail.TreeHash, force)
+		} else {
+			res, werr = skillshare.WriteSkill(t.dir, detail.Name, detail.Body, detail.ContentHash, force)
+		}
 		if werr != nil {
 			var modErr *skillshare.ErrLocalModification
 			if errors.As(werr, &modErr) {

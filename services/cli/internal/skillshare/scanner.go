@@ -27,6 +27,7 @@ type Finding struct {
 	Category string   `json:"category"`
 	Severity Severity `json:"severity"`
 	Excerpt  string   `json:"excerpt"`
+	Path     string   `json:"path,omitempty"`
 }
 
 type Verdict struct {

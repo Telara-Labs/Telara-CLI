@@ -13,11 +13,13 @@ package skillshare
 // future session in this workspace. Everything below is shaped by that.
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/discovery"
@@ -143,6 +145,144 @@ func WriteSkill(root, name, body, contentHash string, force bool) (*InstallResul
 	}
 
 	return &InstallResult{Path: path, Overwrote: overwrote, ContentHash: actual}, nil
+}
+
+func WriteSkillTree(root, name string, files []File, contentHash, treeHash string, force bool) (*InstallResult, error) {
+	if strings.TrimSpace(name) == "" {
+		return nil, fmt.Errorf("skill name is required")
+	}
+	if name != filepath.Base(name) || strings.ContainsAny(name, `/\`) || strings.HasPrefix(name, ".") {
+		return nil, fmt.Errorf("refusing to install skill with unsafe name %q", name)
+	}
+	tree := make([]discovery.TreeFile, 0, len(files))
+	body := ""
+	for _, f := range files {
+		tree = append(tree, discovery.TreeFile{Path: f.Path, Content: f.Content, Executable: f.Executable})
+		if f.Path == discovery.SkillFileName {
+			body = string(f.Content)
+		}
+	}
+	actualTree, err := discovery.TreeHash(tree)
+	if err != nil {
+		return nil, fmt.Errorf("refusing to install %q: %w", name, err)
+	}
+	if actualTree != treeHash {
+		return nil, fmt.Errorf("refusing to install %q: The files do not match the tree hash.", name)
+	}
+	actual := ContentHash(body)
+	if contentHash != "" && actual != contentHash {
+		return nil, fmt.Errorf("content hash mismatch for %q: registry advertised %s, received bytes hash to %s — "+
+			"refusing to install", name, contentHash, actual)
+	}
+	var critical []string
+	for _, f := range ScanSkill(Skill{Body: body, Files: tree}) {
+		if f.Severity == SeverityCritical {
+			critical = append(critical, fmt.Sprintf("%s %s in %s line %d", f.RuleID, f.Category, orSkillFile(f.Path), f.Line))
+		}
+	}
+	if len(critical) > 0 {
+		return nil, fmt.Errorf("refusing to install %q: the received files trip %s. "+
+			"The server should never have served this — report it before using this skill",
+			name, strings.Join(critical, ", "))
+	}
+
+	dir := filepath.Join(root, name)
+	path := filepath.Join(dir, discovery.SkillFileName)
+	overwrote := false
+	if _, err := os.Lstat(dir); err == nil {
+		overwrote = true
+		if existing, rerr := discovery.ReadTree(dir); rerr == nil {
+			if h, herr := discovery.TreeHash(existing); herr == nil && h == treeHash {
+				return &InstallResult{Path: path, ContentHash: actual}, nil
+			}
+		}
+		if !force {
+			return nil, &ErrLocalModification{Path: dir}
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, fmt.Errorf("read existing skill at %s: %w", dir, err)
+	}
+
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return nil, fmt.Errorf("create skill directory %s: %w", root, err)
+	}
+	staged, err := os.MkdirTemp(root, "."+name+".install-*")
+	if err != nil {
+		return nil, fmt.Errorf("create temp folder in %s: %w", root, err)
+	}
+	defer os.RemoveAll(staged)
+	if err := os.Chmod(staged, 0o755); err != nil {
+		return nil, fmt.Errorf("set skill folder mode: %w", err)
+	}
+	for _, f := range tree {
+		target := filepath.Join(staged, filepath.FromSlash(f.Path))
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return nil, fmt.Errorf("create folder for %s: %w", f.Path, err)
+		}
+		mode := os.FileMode(0o644)
+		if f.Executable {
+			mode = 0o755
+		}
+		if err := os.WriteFile(target, f.Content, mode); err != nil {
+			return nil, fmt.Errorf("write %s: %w", f.Path, err)
+		}
+		if err := os.Chmod(target, mode); err != nil {
+			return nil, fmt.Errorf("set mode of %s: %w", f.Path, err)
+		}
+	}
+	if err := verifyStaged(staged, tree); err != nil {
+		return nil, err
+	}
+
+	previous := ""
+	if overwrote {
+		previous = staged + ".previous"
+		if err := os.Rename(dir, previous); err != nil {
+			return nil, fmt.Errorf("replace skill at %s: %w", dir, err)
+		}
+	}
+	if err := os.Rename(staged, dir); err != nil {
+		if previous != "" {
+			if rerr := os.Rename(previous, dir); rerr != nil {
+				return nil, fmt.Errorf("install skill to %s: %w; the previous folder is at %s", dir, err, previous)
+			}
+		}
+		return nil, fmt.Errorf("install skill to %s: %w", dir, err)
+	}
+	if previous != "" {
+		if err := os.RemoveAll(previous); err != nil {
+			return nil, fmt.Errorf("installed, but the previous folder at %s could not be removed: %w", previous, err)
+		}
+	}
+	return &InstallResult{Path: path, Overwrote: overwrote, ContentHash: actual}, nil
+}
+
+func verifyStaged(dir string, want []discovery.TreeFile) error {
+	got, err := discovery.ReadTree(dir)
+	if err != nil {
+		return fmt.Errorf("verify installed files: %w", err)
+	}
+	byPath := make(map[string]discovery.TreeFile, len(got))
+	for _, f := range got {
+		byPath[f.Path] = f
+	}
+	if len(got) != len(want) {
+		return fmt.Errorf("The files do not match the tree hash.")
+	}
+	for _, f := range want {
+		written, ok := byPath[f.Path]
+		if !ok || !bytes.Equal(written.Content, f.Content) || (runtime.GOOS != "windows" && written.Executable != f.Executable) {
+			return fmt.Errorf("The files do not match the tree hash.")
+		}
+	}
+	return nil
+}
+
+func orSkillFile(path string) string {
+	if path == "" {
+		return discovery.SkillFileName
+	}
+	return path
 }
 
 // ContentHash is the registry's hash encoding, shared by share and install.

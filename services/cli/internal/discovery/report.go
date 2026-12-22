@@ -64,6 +64,7 @@ const (
 	// ResourceKindMCPServerDeployment is an MCP host seen through the capture
 	// proxy.
 	ResourceKindMCPServerDeployment = "AI_ESTATE_RESOURCE_KIND_MCP_SERVER_DEPLOYMENT"
+	ResourceKindLogicalAgent        = "AI_ESTATE_RESOURCE_KIND_LOGICAL_AGENT"
 )
 
 // CollectorIdentity describes the reporting collector. The gateway overrides
@@ -118,6 +119,7 @@ type ResourceAssertion struct {
 	// skills.go.
 	SkillDescription    string `json:"skillDescription,omitempty"`
 	ContentHash         string `json:"contentHash,omitempty"`
+	TreeHash            string `json:"treeHash,omitempty"`
 	ReferencedFileCount int    `json:"referencedFileCount,omitempty"`
 	HasExecutable       bool   `json:"hasExecutable,omitempty"`
 	// TapPrimitiveRef is set when the skill is an installed TAP primitive.
@@ -147,6 +149,7 @@ type ResourceAssertion struct {
 	ObservedChainTruncated bool   `json:"observedChainTruncated,omitempty"`
 	// ObservedProtocol is tls, http, ssh, or unknown. It is a name, not bytes.
 	ObservedProtocol string `json:"observedProtocol,omitempty"`
+	ProcessSigner    string `json:"processSigner,omitempty"`
 }
 
 // DiscoveryReport is the unit the collector submits. It is idempotent on
@@ -287,6 +290,7 @@ func BuildReport(
 				CredentialClass:     WireCredentialNone,
 				SkillDescription:    safeSkillReportDescription(skill.Description),
 				ContentHash:         skill.ContentHash,
+				TreeHash:            skill.TreeHash,
 				ReferencedFileCount: skill.ReferencedFileCount,
 				HasExecutable:       skill.HasExecutable,
 				TapPrimitiveRef:     skill.PrimitiveRef,

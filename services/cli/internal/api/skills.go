@@ -91,8 +91,10 @@ type SharedSkillDetail struct {
 	// StalePolicyVersion reports that the recorded assessment predates the
 	// scanner rules running now. Surfaced rather than hidden: the reader should
 	// know they are trusting an older judgement.
-	StalePolicyVersion bool  `json:"stale_policy_version,omitempty"`
-	AssetCount         int32 `json:"asset_count,omitempty"`
+	StalePolicyVersion bool              `json:"stale_policy_version,omitempty"`
+	AssetCount         int32             `json:"asset_count,omitempty"`
+	Files              []skillshare.File `json:"files,omitempty"`
+	TreeHash           string            `json:"tree_hash,omitempty"`
 }
 
 // ListSkillsResponse is the body of GET /v1/cli/skills.

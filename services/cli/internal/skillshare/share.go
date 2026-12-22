@@ -1,12 +1,15 @@
 package skillshare
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
+
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/discovery"
 )
 
 // share.go builds what a `telara skill share` actually sends.
@@ -66,6 +69,14 @@ type Skill struct {
 	Body        string
 	ContentHash string
 	AssetCount  int
+	Files       []discovery.TreeFile
+	TreeHash    string
+}
+
+type File struct {
+	Path       string `json:"path"`
+	Content    []byte `json:"content"`
+	Executable bool   `json:"executable,omitempty"`
 }
 
 // ShareRequest is the payload uploaded on share.
@@ -90,6 +101,8 @@ type ShareRequest struct {
 	// therefore never inferred for a new share.
 	TargetScopeType string `json:"targetScopeType"`
 	TargetScopeID   string `json:"targetScopeId,omitempty"`
+	Files           []File `json:"files,omitempty"`
+	TreeHash        string `json:"treeHash,omitempty"`
 }
 
 // ParseAudience parses the explicit recipient form accepted by `telara skill
@@ -124,9 +137,19 @@ func LoadSkill(root, name string) (Skill, error) {
 	dir := filepath.Join(root, name)
 	path := filepath.Join(dir, "SKILL.md")
 
-	raw, err := os.ReadFile(path)
+	files, err := discovery.ReadTree(dir)
 	if err != nil {
 		return Skill{}, fmt.Errorf("read skill %q: %w", name, err)
+	}
+	treeHash, err := discovery.TreeHash(files)
+	if err != nil {
+		return Skill{}, fmt.Errorf("read skill %q: %w", name, err)
+	}
+	var raw []byte
+	for _, f := range files {
+		if f.Path == discovery.SkillFileName {
+			raw = f.Content
+		}
 	}
 	sum := sha256.Sum256(raw)
 
@@ -136,15 +159,6 @@ func LoadSkill(root, name string) (Skill, error) {
 		skillName = name
 	}
 
-	assets := 0
-	if entries, derr := os.ReadDir(dir); derr == nil {
-		for _, e := range entries {
-			if !e.IsDir() && e.Name() != "SKILL.md" {
-				assets++
-			}
-		}
-	}
-
 	return Skill{
 		Name:        skillName,
 		Description: description,
@@ -152,7 +166,9 @@ func LoadSkill(root, name string) (Skill, error) {
 		Path:        path,
 		Body:        body,
 		ContentHash: "sha256:" + hex.EncodeToString(sum[:]),
-		AssetCount:  assets,
+		AssetCount:  len(files) - 1,
+		Files:       files,
+		TreeHash:    treeHash,
 	}, nil
 }
 
@@ -166,8 +182,14 @@ func LoadSkill(root, name string) (Skill, error) {
 // BuildRequest never decides on the caller's behalf: an automatic redaction that
 // guessed wrong would ship a broken skill AND imply the body was reviewed.
 func BuildRequest(s Skill, scope Scope, targetScopeType, targetScopeID string, acknowledged bool) (ShareRequest, []Finding) {
-	findings := Scan(s.Body)
+	findings := ScanSkill(s)
+	var files []File
+	for _, f := range s.Files {
+		files = append(files, File{Path: f.Path, Content: f.Content, Executable: f.Executable})
+	}
 	return ShareRequest{
+		Files:            files,
+		TreeHash:         s.TreeHash,
 		SkillName:        s.Name,
 		Description:      s.Description,
 		Version:          s.Version,
@@ -180,6 +202,34 @@ func BuildRequest(s Skill, scope Scope, targetScopeType, targetScopeID string, a
 		TargetScopeType:  targetScopeType,
 		TargetScopeID:    targetScopeID,
 	}, findings
+}
+
+func ScanSkill(s Skill) []Finding {
+	findings := Scan(s.Body)
+	for _, f := range s.Files {
+		if f.Path == discovery.SkillFileName || isBinary(f.Content) {
+			continue
+		}
+		for _, finding := range Scan(string(f.Content)) {
+			finding.Path = f.Path
+			findings = append(findings, finding)
+		}
+	}
+	return findings
+}
+
+func Unscanned(s Skill) []string {
+	var out []string
+	for _, f := range s.Files {
+		if isBinary(f.Content) {
+			out = append(out, f.Path)
+		}
+	}
+	return out
+}
+
+func isBinary(content []byte) bool {
+	return bytes.IndexByte(content, 0) >= 0 || !utf8.Valid(content)
 }
 
 // parseFrontmatter reads name, description and version from leading YAML.
