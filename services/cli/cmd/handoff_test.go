@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/api"
 )
 
 func TestHandoffRequestArgs(t *testing.T) {
@@ -72,5 +74,54 @@ func TestHandoffRequestRetryPrintsSameResult(t *testing.T) {
 	}
 	if outputs[0] != outputs[1] || !strings.Contains(outputs[0], "Decision decision") {
 		t.Fatalf("outputs differ: %q %q", outputs[0], outputs[1])
+	}
+}
+
+func TestHandoffOrchestrateSendsOneDraftAndPrintsThePlan(t *testing.T) {
+	var sent []byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != handoffCommandsPath || r.Header.Get("Authorization") != "Bearer token" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		sent, _ = io.ReadAll(r.Body)
+		_, _ = w.Write([]byte(`{"plan":{"root_work_id":"root","revision":"1","status":"HANDOFF_PLAN_STATUS_AWAITING_CONFIRMATION","parts":[{"part_id":"p","objective":"Review the change","receiver_person_id":"carol","status":"HANDOFF_PART_STATUS_READY"}],"unavailable":["calendar"]}}`))
+	}))
+	defer server.Close()
+	id := "11111111-1111-4111-8111-111111111111"
+	body, err := handoffOrchestrateCommand(handoffRequestOptions{brief: "-", requestID: id, person: "carol"}, strings.NewReader(`{"text":"Ship it"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	code, err := sendHandoffOrchestrate(context.Background(), api.NewClient(server.URL, "token"), body, false, &out)
+	if err != nil || code != 0 {
+		t.Fatalf("%d %v", code, err)
+	}
+	for _, want := range []string{`"command_key":"` + id + `"`, `"orchestrate":{"request_id":"` + id + `","text":"Ship it","named_person_ids":["carol"]}`} {
+		if !strings.Contains(string(sent), want) {
+			t.Fatalf("sent %s", sent)
+		}
+	}
+	for _, want := range []string{"Work root", "Status awaiting confirmation", "1. Review the change (person carol, ready)", "Not read calendar", "Open the work in Telara"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("printed %s", out.String())
+		}
+	}
+}
+
+func TestHandoffOrchestrateRefusesWhatItCannotSend(t *testing.T) {
+	for name, tc := range map[string]struct {
+		options handoffRequestOptions
+		brief   string
+	}{
+		"team":          {handoffRequestOptions{brief: "-", team: "t"}, `{"text":"x"}`},
+		"no text":       {handoffRequestOptions{brief: "-"}, `{}`},
+		"unknown field": {handoffRequestOptions{brief: "-"}, `{"text":"x","objective":"y"}`},
+		"two objects":   {handoffRequestOptions{brief: "-"}, `{"text":"x"}{"text":"y"}`},
+	} {
+		if _, err := handoffOrchestrateCommand(tc.options, strings.NewReader(tc.brief)); err == nil {
+			t.Fatal(name)
+		}
 	}
 }

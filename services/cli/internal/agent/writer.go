@@ -68,6 +68,7 @@ func PlatformToolNames() []string {
 		// Governed handoff (TENG-3693)
 		"telara_handoff_open",
 		"telara_handoff_request",
+		"telara_orchestrate",
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -319,6 +320,7 @@ func init() {
 	handoffRequestCmd.Flags().StringVar(&handoffRequestFlags.team, "to-team", "", "Team ID being asked")
 	handoffRequestCmd.Flags().StringVar(&handoffRequestFlags.task, "task", "", "UUID of the tracked task")
 	handoffRequestCmd.Flags().BoolVar(&handoffRequestFlags.json, "json", false, "Print the raw result")
+	handoffRequestCmd.Flags().BoolVar(&handoffRequestFlags.orchestrate, "orchestrate", false, "Draft a work plan from {text, references, named_people}; nothing is contacted until you confirm it")
 	handoffCmd.AddCommand(handoffRequestCmd)
 	rootCmd.AddCommand(handoffCmd)
 }
@@ -331,7 +333,7 @@ const (
 
 type handoffRequestOptions struct {
 	brief, requestID, person, team, task string
-	json                                 bool
+	json, orchestrate                    bool
 }
 
 var (
@@ -344,6 +346,9 @@ var handoffRequestCmd = &cobra.Command{
 	Short: "Ask a person or team, or let organization rules choose",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if handoffRequestFlags.orchestrate {
+			return runHandoffOrchestrate(cmd)
+		}
 		arguments, requestID, err := handoffRequestArguments(handoffRequestFlags, cmd.InOrStdin())
 		if err != nil {
 			return err
@@ -385,42 +390,54 @@ func newHandoffRequestID() (string, error) {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:]), nil
 }
 
-func handoffRequestArguments(options handoffRequestOptions, stdin io.Reader) (map[string]any, string, error) {
-	requestID := options.requestID
+func handoffRequestIdentity(requestID string) (string, error) {
 	if requestID == "" {
-		generated, err := newHandoffRequestID()
-		if err != nil {
-			return nil, "", err
-		}
-		requestID = generated
-	} else if !handoffRequestIDPattern.MatchString(requestID) || requestID == "00000000-0000-0000-0000-000000000000" {
-		return nil, "", errors.New("--request-id must be a UUID")
+		return newHandoffRequestID()
 	}
-	if options.person != "" && options.team != "" {
-		return nil, "", errors.New("give --to-person or --to-team, not both")
+	if !handoffRequestIDPattern.MatchString(requestID) || requestID == "00000000-0000-0000-0000-000000000000" {
+		return "", errors.New("--request-id must be a UUID")
 	}
+	return requestID, nil
+}
+
+func readHandoffBrief(path string, stdin io.Reader) ([]byte, error) {
 	source := stdin
-	switch options.brief {
+	switch path {
 	case "":
-		return nil, "", errors.New("--brief is required")
+		return nil, errors.New("--brief is required")
 	case "-":
 	default:
-		file, err := os.Open(options.brief)
+		file, err := os.Open(path)
 		if err != nil {
-			return nil, "", fmt.Errorf("read the brief file: %w", err)
+			return nil, fmt.Errorf("read the brief file: %w", err)
 		}
 		defer file.Close()
 		source = file
 	}
 	raw, err := io.ReadAll(io.LimitReader(source, handoffBriefMaxBytes+1))
 	if err != nil {
-		return nil, "", fmt.Errorf("read the brief: %w", err)
+		return nil, fmt.Errorf("read the brief: %w", err)
 	}
 	if len(raw) > handoffBriefMaxBytes {
-		return nil, "", fmt.Errorf("the brief is over the %d byte limit", handoffBriefMaxBytes)
+		return nil, fmt.Errorf("the brief is over the %d byte limit", handoffBriefMaxBytes)
 	}
 	if strings.TrimSpace(string(raw)) == "" {
-		return nil, "", errors.New("the brief is empty")
+		return nil, errors.New("the brief is empty")
+	}
+	return raw, nil
+}
+
+func handoffRequestArguments(options handoffRequestOptions, stdin io.Reader) (map[string]any, string, error) {
+	requestID, err := handoffRequestIdentity(options.requestID)
+	if err != nil {
+		return nil, "", err
+	}
+	if options.person != "" && options.team != "" {
+		return nil, "", errors.New("give --to-person or --to-team, not both")
+	}
+	raw, err := readHandoffBrief(options.brief, stdin)
+	if err != nil {
+		return nil, "", err
 	}
 	var arguments map[string]any
 	if err := json.Unmarshal(raw, &arguments); err != nil || arguments == nil {
@@ -526,4 +543,178 @@ func sendHandoffRequest(ctx context.Context, caller *mcpCaller, arguments map[st
 		fmt.Fprintf(out, "%d. %s %s %s\n", i+1, candidate.Name, candidate.Person, state)
 	}
 	return code, nil
+}
+
+const handoffCommandsPath = "/v1/handoffs/commands"
+
+type handoffPlanReference struct {
+	SourceID       string `json:"source_id"`
+	SourceRevision string `json:"source_revision"`
+	Selector       string `json:"selector,omitempty"`
+	CredentialID   string `json:"credential_id,omitempty"`
+}
+
+type handoffPlanBrief struct {
+	Text        string                 `json:"text"`
+	References  []handoffPlanReference `json:"references,omitempty"`
+	NamedPeople []string               `json:"named_people,omitempty"`
+}
+
+type handoffOrchestrateBody struct {
+	RequestID      string                 `json:"request_id"`
+	Text           string                 `json:"text"`
+	References     []handoffPlanReference `json:"references,omitempty"`
+	NamedPersonIDs []string               `json:"named_person_ids,omitempty"`
+	RootWorkID     string                 `json:"root_work_id,omitempty"`
+}
+
+type handoffCommandBody struct {
+	CommandKey  string                 `json:"command_key"`
+	Orchestrate handoffOrchestrateBody `json:"orchestrate"`
+}
+
+type handoffPlanView struct {
+	Root       string `json:"root_work_id"`
+	Revision   string `json:"revision"`
+	Digest     string `json:"plan_digest"`
+	Status     string `json:"status"`
+	WaitsFor   string `json:"waits_for"`
+	Restricted int    `json:"restricted_part_count"`
+	Parts      []struct {
+		ID        string `json:"part_id"`
+		Objective string `json:"objective"`
+		Person    string `json:"receiver_person_id"`
+		Team      string `json:"receiver_team_id"`
+		Status    string `json:"status"`
+		Hold      string `json:"hold_reason"`
+	} `json:"parts"`
+	Unavailable []string `json:"unavailable"`
+	SplitReason string   `json:"split_reason"`
+}
+
+func handoffOrchestrateCommand(options handoffRequestOptions, stdin io.Reader) (handoffCommandBody, error) {
+	var body handoffCommandBody
+	requestID, err := handoffRequestIdentity(options.requestID)
+	if err != nil {
+		return body, err
+	}
+	if options.team != "" {
+		return body, errors.New("--to-team cannot be used with --orchestrate")
+	}
+	raw, err := readHandoffBrief(options.brief, stdin)
+	if err != nil {
+		return body, err
+	}
+	var brief handoffPlanBrief
+	decoder := json.NewDecoder(strings.NewReader(string(raw)))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&brief); err != nil {
+		return body, fmt.Errorf("the brief must be one JSON object with text, references and named_people: %w", err)
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return body, errors.New("the brief must be one JSON object")
+	}
+	if strings.TrimSpace(brief.Text) == "" {
+		return body, errors.New("the brief needs text")
+	}
+	if options.person != "" {
+		brief.NamedPeople = append(brief.NamedPeople, options.person)
+	}
+	body.CommandKey = requestID
+	body.Orchestrate = handoffOrchestrateBody{RequestID: requestID, Text: brief.Text, References: brief.References, NamedPersonIDs: brief.NamedPeople, RootWorkID: options.task}
+	return body, nil
+}
+
+func runHandoffOrchestrate(cmd *cobra.Command) error {
+	body, err := handoffOrchestrateCommand(handoffRequestFlags, cmd.InOrStdin())
+	if err != nil {
+		return err
+	}
+	token, err := auth.LoadToken(prefs.APIURL)
+	if err != nil {
+		return errors.New("not signed in to Telara on this machine (run: telara login)")
+	}
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, handoffRequestTimeout)
+	defer cancel()
+	if handoffRequestFlags.requestID == "" {
+		fmt.Fprintln(cmd.ErrOrStderr(), "Request ID "+body.CommandKey)
+	}
+	code, err := sendHandoffOrchestrate(ctx, api.NewClient(prefs.APIURL, token), body, handoffRequestFlags.json, cmd.OutOrStdout())
+	if err != nil {
+		return &verbatimError{fmt.Errorf("%w. Retry with --request-id %s", err, body.CommandKey)}
+	}
+	if code != 0 {
+		handoffExit(code)
+	}
+	return nil
+}
+
+func sendHandoffOrchestrate(ctx context.Context, client *api.Client, body handoffCommandBody, rawJSON bool, out io.Writer) (int, error) {
+	var raw json.RawMessage
+	if err := client.Post(ctx, handoffCommandsPath, body, &raw); err != nil {
+		var refused *api.APIError
+		if errors.As(err, &refused) && refused.StatusCode >= 400 && refused.StatusCode < 500 && refused.StatusCode != 401 {
+			fmt.Fprintln(out, "Refused "+refused.Message)
+			return handoffExitRefused, nil
+		}
+		return 0, err
+	}
+	var result struct {
+		Plan *handoffPlanView `json:"plan"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return 0, fmt.Errorf("read the result: %w", err)
+	}
+	if result.Plan == nil || result.Plan.Root == "" {
+		return 0, errors.New("Telara returned no plan")
+	}
+	if rawJSON {
+		fmt.Fprintln(out, string(raw))
+		return 0, nil
+	}
+	printHandoffPlan(out, *result.Plan, client.BaseURL)
+	return 0, nil
+}
+
+func handoffEnumText(value, prefix string) string {
+	return strings.ReplaceAll(strings.ToLower(strings.TrimPrefix(value, prefix)), "_", " ")
+}
+
+func printHandoffPlan(out io.Writer, plan handoffPlanView, apiURL string) {
+	fmt.Fprintf(out, "Work %s\nRevision %s\nStatus %s\n", plan.Root, plan.Revision, handoffEnumText(plan.Status, "HANDOFF_PLAN_STATUS_"))
+	if plan.WaitsFor != "" {
+		fmt.Fprintln(out, "Waits for "+handoffEnumText(plan.WaitsFor, ""))
+	}
+	for i, part := range plan.Parts {
+		receiver := "no receiver"
+		switch {
+		case part.Person != "":
+			receiver = "person " + part.Person
+		case part.Team != "":
+			receiver = "team " + part.Team
+		}
+		line := fmt.Sprintf("%d. %s (%s, %s", i+1, part.Objective, receiver, handoffEnumText(part.Status, "HANDOFF_PART_STATUS_"))
+		if part.Hold != "" {
+			line += ", " + handoffEnumText(part.Hold, "")
+		}
+		fmt.Fprintln(out, line+")")
+	}
+	if plan.Restricted > 0 {
+		fmt.Fprintf(out, "Parts you cannot see %d\n", plan.Restricted)
+	}
+	for _, source := range plan.Unavailable {
+		fmt.Fprintln(out, "Not read "+source)
+	}
+	if plan.SplitReason != "" {
+		fmt.Fprintln(out, "Kept as one part "+handoffEnumText(plan.SplitReason, ""))
+	}
+	if host, ok := strings.CutPrefix(strings.TrimRight(apiURL, "/"), "https://api."); ok {
+		fmt.Fprintln(out, "Work view https://app."+host+"/approvals?tab=handoffs&root_work_id="+url.QueryEscape(plan.Root))
+	} else {
+		fmt.Fprintln(out, "Open the work in Telara under Approvals, Handoffs.")
+	}
 }
