@@ -43,6 +43,13 @@ var skillListCmd = &cobra.Command{
 	RunE:  runSkillList,
 }
 
+var skillSyncCmd = &cobra.Command{
+	Use:   "sync",
+	Short: "Install the skills assigned to you and remove the ones no longer assigned",
+	Args:  cobra.NoArgs,
+	RunE:  runSkillSync,
+}
+
 var skillShareCmd = &cobra.Command{
 	Use:   "share <skill-name>",
 	Short: "Share a locally installed skill",
@@ -193,7 +200,9 @@ func init() {
 	skillAdoptionCmd.Flags().Int("min-installs", 0, "Only show skills on at least this many machines (default 2)")
 	skillAdoptionCmd.Flags().Bool("include-shared", false, "Also show skills that already have a registry entry")
 
-	skillCmd.AddCommand(skillListCmd, skillShareCmd, skillInstallCmd, skillRevokeCmd,
+	skillSyncCmd.Flags().String("client", "claude-code", "Which agent client to install into, or 'all' for every detected one")
+
+	skillCmd.AddCommand(skillListCmd, skillSyncCmd, skillShareCmd, skillInstallCmd, skillRevokeCmd,
 		skillRequestCmd, skillRequestsCmd, skillResolveCmd, skillAdoptionCmd,
 		skillPendingCmd, skillApproveCmd, skillRejectCmd)
 	rootCmd.AddCommand(skillCmd)
@@ -955,4 +964,133 @@ func runSkillResolve(cmd *cobra.Command, args []string) error {
 		fmt.Printf("Declined %s.\n", args[0])
 	}
 	return nil
+}
+
+type assignmentRegistry interface {
+	ListMySkillAssignments(ctx context.Context) ([]api.SkillAssignment, error)
+	GetSharedSkill(ctx context.Context, idOrName string) (*api.SharedSkillDetail, error)
+	ListDeniedSkills(ctx context.Context) ([]skillshare.DeniedSkill, error)
+	ReportSkillAssignmentStates(ctx context.Context, deviceKey string, states []api.SkillAssignmentState) error
+}
+
+func runSkillSync(cmd *cobra.Command, args []string) error {
+	clientName, _ := cmd.Flags().GetString("client")
+	endpoint := config.ScanSubmitEndpoint()
+	token, err := auth.LoadToken(endpoint)
+	if err != nil {
+		return fmt.Errorf("not logged in — run: telara login --token <tlrc_...>")
+	}
+	targets, err := installTargets(clientName, agent.ScopeGlobal)
+	if err != nil {
+		return err
+	}
+	if len(targets) == 0 {
+		return fmt.Errorf("no agent client with a skills directory was detected")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return fmt.Errorf("resolve home directory: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(cmd.Context(), 10*time.Minute)
+	defer cancel()
+	return syncAssignedSkills(ctx, api.NewClient(endpoint, token), home, targets)
+}
+
+func syncAssignedSkills(ctx context.Context, registry assignmentRegistry, home string, targets []installTarget) error {
+	assigned, err := registry.ListMySkillAssignments(ctx)
+	if err != nil {
+		return fmt.Errorf("list your assigned skills: %w", err)
+	}
+	denied, err := registry.ListDeniedSkills(ctx)
+	if err != nil {
+		return fmt.Errorf("cannot confirm which skills were withdrawn, so nothing was changed: %w", err)
+	}
+	record, err := skillshare.LoadAssignedSkills(home)
+	if err != nil {
+		return err
+	}
+
+	var states []api.SkillAssignmentState
+	var failures []error
+	current := map[string]bool{}
+	for _, item := range assigned {
+		current[item.ItemID] = true
+		state, err := installAssignedSkill(ctx, registry, record, item, targets, denied)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", item.Name, err))
+		}
+		states = append(states, api.SkillAssignmentState{ItemID: item.ItemID, State: state, TreeHash: item.TreeHash})
+	}
+	for id, item := range record.Items {
+		if current[id] {
+			continue
+		}
+		removed, kept, err := skillshare.RemoveUnassigned(item)
+		for _, dir := range removed {
+			fmt.Printf("Removed %s\n", dir)
+		}
+		for _, dir := range kept {
+			fmt.Printf("Kept %s, which was changed on this machine. Delete it yourself if you no longer want it.\n", dir)
+		}
+		if err != nil {
+			failures = append(failures, fmt.Errorf("remove %s: %w", item.Name, err))
+			continue
+		}
+		delete(record.Items, id)
+	}
+	if err := skillshare.SaveAssignedSkills(home, record); err != nil {
+		return fmt.Errorf("record the assigned skills: %w", err)
+	}
+	if len(states) > 0 {
+		if err := registry.ReportSkillAssignmentStates(ctx, record.DeviceKey, states); err != nil {
+			failures = append(failures, fmt.Errorf("report what this machine installed: %w", err))
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func installAssignedSkill(ctx context.Context, registry assignmentRegistry, record skillshare.AssignedSkills, item api.SkillAssignment, targets []installTarget, denied []skillshare.DeniedSkill) (string, error) {
+	if item.ItemType != "skill" {
+		return "failed", fmt.Errorf("assigned %ss are not installed by skill sync, install it with telara tap pull", item.ItemType)
+	}
+	detail, err := registry.GetSharedSkill(ctx, item.ItemID)
+	if err != nil {
+		return "failed", err
+	}
+	if detail.ContentHash != item.ContentHash {
+		return "failed", fmt.Errorf("the released version changed during the sync, run it again")
+	}
+	if err := skillshare.AdmitInstall(detail.Name, detail.ContentHash, detail.Body, denied); err != nil {
+		return "not_accepted", err
+	}
+	previous := record.Items[item.ItemID]
+	installed := skillshare.AssignedSkill{Name: detail.Name, Dirs: map[string]string{}}
+	for dir, digest := range previous.Dirs {
+		installed.Dirs[dir] = digest
+	}
+	for _, target := range targets {
+		dir := filepath.Join(target.dir, detail.Name)
+		digest, digestErr := skillshare.DirDigest(dir)
+		untouched := digestErr == nil && previous.Dirs[dir] == digest
+		if len(detail.Files) > 0 {
+			_, err = skillshare.WriteSkillTree(target.dir, detail.Name, detail.Files, detail.ContentHash, detail.TreeHash, untouched)
+		} else {
+			_, err = skillshare.WriteSkill(target.dir, detail.Name, detail.Body, detail.ContentHash, untouched)
+		}
+		if err != nil {
+			var changed *skillshare.ErrLocalModification
+			if errors.As(err, &changed) {
+				return "conflict", err
+			}
+			return "failed", err
+		}
+		written, err := skillshare.DirDigest(dir)
+		if err != nil {
+			return "failed", err
+		}
+		installed.Dirs[dir] = written
+		record.Items[item.ItemID] = installed
+		fmt.Printf("Installed %s -> %s\n", target.client, dir)
+	}
+	return "delivered", nil
 }

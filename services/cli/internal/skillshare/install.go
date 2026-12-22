@@ -14,9 +14,13 @@ package skillshare
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -293,4 +297,107 @@ func orSkillFile(path string) string {
 func ContentHash(body string) string {
 	sum := sha256.Sum256([]byte(body))
 	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+type AssignedSkill struct {
+	Name string            `json:"name"`
+	Dirs map[string]string `json:"dirs"`
+}
+
+type AssignedSkills struct {
+	DeviceKey string                   `json:"device_key"`
+	Items     map[string]AssignedSkill `json:"items"`
+}
+
+func assignedSkillsPath(homeDir string) string {
+	return filepath.Join(homeDir, ".telara", "assigned-skills.json")
+}
+
+func LoadAssignedSkills(homeDir string) (AssignedSkills, error) {
+	state := AssignedSkills{Items: map[string]AssignedSkill{}}
+	raw, err := os.ReadFile(assignedSkillsPath(homeDir))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return state, fmt.Errorf("read the record of assigned skills: %w", err)
+	default:
+		if err := json.Unmarshal(raw, &state); err != nil {
+			return state, fmt.Errorf("the record of assigned skills at %s is unreadable: %w", assignedSkillsPath(homeDir), err)
+		}
+		if state.Items == nil {
+			state.Items = map[string]AssignedSkill{}
+		}
+	}
+	if state.DeviceKey == "" {
+		random := make([]byte, 16)
+		if _, err := rand.Read(random); err != nil {
+			return state, fmt.Errorf("create a device key: %w", err)
+		}
+		state.DeviceKey = hex.EncodeToString(random)
+	}
+	return state, nil
+}
+
+func SaveAssignedSkills(homeDir string, state AssignedSkills) error {
+	raw, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return err
+	}
+	path := assignedSkillsPath(homeDir)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	temporary := path + ".tmp"
+	if err := os.WriteFile(temporary, raw, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(temporary, path)
+}
+
+func DirDigest(dir string) (string, error) {
+	digest := sha256.New()
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		if !entry.Type().IsRegular() {
+			return fmt.Errorf("%s is not a regular file", path)
+		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		relative, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(digest, "%s\x00%d\x00", filepath.ToSlash(relative), len(body))
+		digest.Write(body)
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(digest.Sum(nil)), nil
+}
+
+func RemoveUnassigned(item AssignedSkill) (removed, kept []string, err error) {
+	for dir, recorded := range item.Dirs {
+		current, err := DirDigest(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return removed, kept, err
+		}
+		if current != recorded {
+			kept = append(kept, dir)
+			continue
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			return removed, kept, err
+		}
+		removed = append(removed, dir)
+	}
+	return removed, kept, nil
 }

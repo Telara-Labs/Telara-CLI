@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 	"strconv"
 
@@ -310,4 +311,47 @@ func (c *Client) ResolveSkillRequest(ctx context.Context, requestID string, gran
 // response imply a recall that did not happen.
 func (c *Client) RevokeSkill(ctx context.Context, skillID string) error {
 	return c.do(ctx, "DELETE", "/v1/cli/skills/"+url.PathEscape(skillID), nil, nil)
+}
+
+type SkillAssignment struct {
+	ItemType    string `json:"item_type"`
+	ItemID      string `json:"item_id"`
+	Name        string `json:"name"`
+	TreeHash    string `json:"tree_hash"`
+	ContentHash string `json:"content_hash"`
+}
+
+type SkillAssignmentState struct {
+	ItemID   string `json:"item_id"`
+	State    string `json:"state"`
+	TreeHash string `json:"tree_hash"`
+}
+
+func (c *Client) ListMySkillAssignments(ctx context.Context) ([]SkillAssignment, error) {
+	var all []SkillAssignment
+	seen := map[string]bool{}
+	token := ""
+	for {
+		var page struct {
+			Assignments   []SkillAssignment `json:"assignments"`
+			NextPageToken string            `json:"next_page_token"`
+		}
+		if err := c.do(ctx, "GET", "/v1/cli/skills/assignments/mine?page_token="+url.QueryEscape(token), nil, &page); err != nil {
+			return nil, err
+		}
+		all = append(all, page.Assignments...)
+		if page.NextPageToken == "" {
+			return all, nil
+		}
+		if seen[page.NextPageToken] {
+			return nil, fmt.Errorf("the assignment list repeated a page token, so it could not be read to the end")
+		}
+		seen[page.NextPageToken] = true
+		token = page.NextPageToken
+	}
+}
+
+func (c *Client) ReportSkillAssignmentStates(ctx context.Context, deviceKey string, states []SkillAssignmentState) error {
+	body := map[string]any{"device_key": deviceKey, "states": states}
+	return c.do(ctx, "POST", "/v1/cli/skills/assignments/states", body, nil)
 }
