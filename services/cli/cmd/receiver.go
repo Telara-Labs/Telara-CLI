@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -12,7 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/api"
-	"gitlab.com/telara-labs/telara-cli/services/cli/internal/auth"
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/config"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/dpop"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/receiver"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/schedule"
@@ -22,6 +23,7 @@ import (
 // internal/receiver for what it does and does not do.
 
 var (
+	receiverManaged   bool
 	receiverNoService bool
 	receiverMaxActs   int
 )
@@ -34,11 +36,13 @@ func receiverKeyPath() (string, error) {
 	return filepath.Join(home, ".telara", "receiver", "keys", "receiver-dpop-key.pem"), nil
 }
 
-// receiverClient is the person's own login plus this device's key.
 func receiverClient(create bool) (*api.Client, error) {
-	token, err := auth.LoadToken(prefs.APIURL)
+	token, endpoint, err := reportingCredential(context.Background(), prefs.APIURL, config.ScanSubmitEndpoint())
+	if errors.Is(err, errNotEnrolled) {
+		return nil, fmt.Errorf("%w: sign in with telara login, or enroll with telara device enroll --key-file", err)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("not logged in — run: telara login")
+		return nil, err
 	}
 	path, err := receiverKeyPath()
 	if err != nil {
@@ -57,9 +61,21 @@ func receiverClient(create bool) (*api.Client, error) {
 		}
 		return nil, fmt.Errorf("no device key — run: telara receiver install (%w)", err)
 	}
-	client := api.NewClient(prefs.APIURL, token)
+	client := api.NewClient(endpoint, token)
 	client.Prover = key
 	return client, nil
+}
+
+func refusedForGood(err error) bool {
+	if errors.Is(err, errNotEnrolled) || errors.Is(err, errKeyRejected) {
+		return true
+	}
+	var apiErr *api.APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	return apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 &&
+		apiErr.StatusCode != http.StatusRequestTimeout && apiErr.StatusCode != http.StatusTooManyRequests
 }
 
 var receiverCmd = &cobra.Command{
@@ -99,7 +115,16 @@ var receiverRunCmd = &cobra.Command{
 	Use:   "run",
 	Short: "Hold the receiver's connection in the foreground",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		client, err := receiverClient(false)
+		client, err := receiverClient(receiverManaged)
+		if err == nil && receiverManaged {
+			if err = client.RegisterEstateReceiver(context.Background(), installationKey()); err != nil {
+				err = fmt.Errorf("register the receiver: %w", err)
+			}
+		}
+		if receiverManaged && refusedForGood(err) {
+			fmt.Fprintln(os.Stderr, err)
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -154,6 +179,7 @@ var receiverUninstallCmd = &cobra.Command{
 
 func init() {
 	receiverInstallCmd.Flags().BoolVar(&receiverNoService, "no-service", false, "register the key without installing the background service")
+	receiverRunCmd.Flags().BoolVar(&receiverManaged, "managed", false, "for the service an installer registers: register this device's key, and exit cleanly where the device is not enrolled")
 	receiverRunCmd.Flags().IntVar(&receiverMaxActs, "max-acts", 0, "stop after this many enforcement runs (0 runs until stopped)")
 	_ = receiverRunCmd.Flags().MarkHidden("max-acts")
 	receiverCmd.AddCommand(receiverInstallCmd, receiverRunCmd, receiverUninstallCmd)

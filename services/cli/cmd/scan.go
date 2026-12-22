@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"golang.org/x/term"
 	"io"
@@ -17,7 +18,6 @@ import (
 
 	"github.com/spf13/cobra"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/api"
-	"gitlab.com/telara-labs/telara-cli/services/cli/internal/auth"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/config"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/discovery"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/display"
@@ -55,12 +55,20 @@ func init() {
 	scanCmd.Flags().Bool("install-schedule", false, "Install the recurring daily scan and exit")
 	scanCmd.Flags().Bool("uninstall-schedule", false, "Remove the recurring daily scan and exit")
 	scanCmd.Flags().Bool("schedule-status", false, "Show whether the recurring scan is installed and exit")
+	scanCmd.Flags().Bool("quiet", false, "Print warnings and errors only, for unattended runs")
 	rootCmd.AddCommand(scanCmd)
 }
 
 func runScan(cmd *cobra.Command, args []string) error {
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
 	asJSON, _ := cmd.Flags().GetBool("json")
+	if quiet, _ := cmd.Flags().GetBool("quiet"); quiet {
+		restore, err := discardStdout()
+		if err != nil {
+			return err
+		}
+		defer restore()
+	}
 
 	// Schedule management short-circuits the scan itself. These exist so the
 	// recurring job is inspectable and revocable by the person whose machine it
@@ -105,9 +113,16 @@ func runScan(cmd *cobra.Command, args []string) error {
 		fmt.Fprintf(os.Stderr, "WARNING: this is a non-production build; scans submit to %s\n", endpoint)
 	}
 
-	token, err := auth.LoadToken(endpoint)
-	if err != nil {
-		return fmt.Errorf("not logged in — run: telara login --token <tlrc_...>")
+	var token string
+	if !dryRun {
+		var err error
+		token, _, err = reportingCredential(context.Background(), endpoint, endpoint)
+		if errors.Is(err, errNotEnrolled) {
+			return fmt.Errorf("%w: sign in with telara login, or enroll with telara device enroll --key-file", err)
+		}
+		if err != nil {
+			return err
+		}
 	}
 
 	// ENFORCEMENT RUNS FIRST, before the machine is described (TENG-2760).
@@ -175,6 +190,14 @@ func runScan(cmd *cobra.Command, args []string) error {
 		discovery.AppendCredentialBindings(&report, bindings, complete, completedAt.UTC().Format(time.RFC3339Nano))
 	}
 
+	processCtx, cancelProcesses := context.WithTimeout(context.Background(), 30*time.Second)
+	running, unread := discovery.ScanProcesses(processCtx)
+	cancelProcesses()
+	discovery.AppendProcesses(&report, running, unread, completedAt.UTC().Format(time.RFC3339Nano))
+	for _, source := range unread {
+		fmt.Fprintf(os.Stderr, "WARNING: running AI programs could not all be listed (%s)\n", source)
+	}
+
 	summary := discovery.Summarize(report)
 	if board != nil {
 		board.found(summary.ScopesTotal, summary.ScopesComplete, summary.ScopesPartial, len(report.ResourceAssertions))
@@ -214,12 +237,18 @@ func runScan(cmd *cobra.Command, args []string) error {
 		spinner.Success("Discovery report submitted")
 	}
 
+	localServers, localServersErr := localServerStates()
+	if localServersErr != nil {
+		fmt.Fprintf(os.Stderr, "WARNING: local MCP servers could not all be checked for the guard: %v\n", localServersErr)
+	}
+
 	if asJSON {
 		out := map[string]interface{}{
-			"coverage": summary,
-			"servers":  len(report.ResourceAssertions),
-			"scanId":   report.ScanID,
-			"response": resp,
+			"localServers": localServers,
+			"coverage":     summary,
+			"servers":      len(report.ResourceAssertions),
+			"scanId":       report.ScanID,
+			"response":     resp,
 		}
 		if enforcement != nil {
 			out["enforcement"] = enforcement
@@ -232,6 +261,7 @@ func runScan(cmd *cobra.Command, args []string) error {
 	if board == nil {
 		printCoverage(os.Stdout, summary, len(report.ResourceAssertions))
 	}
+	printGuardStates(os.Stdout, localServers)
 	display.PrintKV(os.Stdout, "Collection run:", resp.CollectionRunID)
 	if resp.Duplicate {
 		display.PrintKV(os.Stdout, "Duplicate:", "true (already ingested)")
@@ -405,4 +435,17 @@ type enforcementReport struct {
 	Errors      []string                      `json:"errors"`
 	// MCP is the blocked MCP server enforcement (TENG-3921).
 	MCP *mcpEnforcementReport `json:"mcp,omitempty"`
+}
+
+func discardStdout() (restore func(), err error) {
+	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", os.DevNull, err)
+	}
+	saved := os.Stdout
+	os.Stdout = null
+	return func() {
+		os.Stdout = saved
+		_ = null.Close()
+	}, nil
 }

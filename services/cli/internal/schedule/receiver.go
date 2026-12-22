@@ -109,6 +109,8 @@ WantedBy=default.target
 			return Status{Path: path, Platform: "linux"}, fmt.Errorf("systemctl enable failed: %w: %s", err, strings.TrimSpace(string(out)))
 		}
 		return Status{Installed: true, Path: path, Platform: "linux"}, nil
+	case "windows":
+		return createTask(ReceiverTaskName, receiverTaskXML(exe))
 	}
 	return Status{Platform: goos}, fmt.Errorf("the receiver service is not supported on %s yet; run `telara receiver run` under your own service manager", goos)
 }
@@ -136,6 +138,8 @@ func UninstallReceiver() error {
 			return err
 		}
 		_, _ = runCommand("systemctl", "--user", "daemon-reload")
+	case "windows":
+		return deleteTask(ReceiverTaskName)
 	}
 	return nil
 }

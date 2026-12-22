@@ -68,6 +68,8 @@ func Install() (Status, error) {
 		return installLaunchd(exe)
 	case "linux":
 		return installSystemdUser(exe)
+	case "windows":
+		return createTask(ScanTaskName, scanTaskXML(exe))
 	default:
 		return Status{Platform: goos}, fmt.Errorf(
 			"unattended scanning is not supported on %s yet; run `telara scan` manually or deploy it via your MDM",
@@ -102,6 +104,8 @@ func Uninstall() error {
 		}
 		_, _ = runCommand("systemctl", "--user", "daemon-reload")
 		return nil
+	case "windows":
+		return deleteTask(ScanTaskName)
 	default:
 		return nil
 	}
@@ -129,6 +133,8 @@ func Current() Status {
 			return Status{Installed: true, Path: path, Platform: "linux"}
 		}
 		return Status{Platform: "linux", Path: path}
+	case "windows":
+		return taskState(ScanTaskName)
 	default:
 		return Status{Platform: goos, Detail: "unsupported"}
 	}

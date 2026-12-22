@@ -53,10 +53,14 @@ func init() {
 	installCmd.Flags().StringVar(&installScope, "scope", "global", "Configuration scope: global or managed")
 	installCmd.Flags().BoolVar(&installYes, "yes", false, "Confirm non-interactive installation")
 	installCmd.Flags().BoolVar(&installDryRun, "dry-run", false, "Show target files without writing or issuing a key")
+	installCmd.Flags().Bool("restore", false, "Take local MCP servers back out of the guard and exit")
 	rootCmd.AddCommand(installCmd)
 }
 
 func runInstall(command *cobra.Command, _ []string) error {
+	if restore, _ := command.Flags().GetBool("restore"); restore {
+		return restoreLocalServers(command.OutOrStdout())
+	}
 	if installAll && installClient != "" {
 		return fmt.Errorf("use either --all or --client, not both")
 	}
@@ -120,9 +124,12 @@ func runInstall(command *cobra.Command, _ []string) error {
 	}
 	if board != nil {
 		board.stop(command.ErrOrStderr())
-		return err
+	} else {
+		printInstallResults(command.OutOrStdout(), results)
 	}
-	printInstallResults(command.OutOrStdout(), results)
+	if err == nil && installScopeName(scope) != "managed" {
+		err = guardLocalServers(command.OutOrStdout())
+	}
 	return err
 }
 
