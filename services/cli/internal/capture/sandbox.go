@@ -3,6 +3,7 @@ package capture
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -54,8 +55,8 @@ func LoadSandboxConfig(path string) (SandboxConfig, error) {
 		}
 		return SandboxConfig{}, fmt.Errorf("sandbox config file is not the documented JSON object: %w", err)
 	}
-	if err := dec.Decode(&struct{}{}); err != nil && !errors.Is(err, io.EOF) {
-		return SandboxConfig{}, fmt.Errorf("sandbox config file is not the documented JSON object: %w", err)
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return SandboxConfig{}, fmt.Errorf("sandbox config file has trailing or incomplete JSON")
 	}
 	listen := strings.TrimSpace(envelope.Listen)
 	if listen == "" {
@@ -375,11 +376,12 @@ func prepareSandbox(ctx context.Context, cfg SandboxConfig, onFail func(error)) 
 func sandboxProxy(cfg SandboxConfig) (*Proxy, error) {
 	profile := cfg.Profile
 	proxy := &Proxy{
-		APIURL:     cfg.APIURL,
-		Profile:    func() Profile { return profile },
-		ServiceUID: os.Getuid(),
-		Identify:   platformIdentify,
-		Resolve:    resolveHost,
+		APIURL:         cfg.APIURL,
+		Profile:        func() Profile { return profile },
+		ServiceUID:     os.Getuid(),
+		Identify:       platformIdentify,
+		Resolve:        resolveHost,
+		PrivateTunnels: true,
 	}
 	if cfg.Credential.Method != "service_key" {
 		return proxy, nil
@@ -412,14 +414,10 @@ func resolveHost(host string) ([]net.IP, error) {
 	return dnsLookupIP(ctx, host)
 }
 
-// platformIdentify identifies an accepted peer with the tools the host
-// actually has. macOS uses the lsof, ps, and codesign path. Linux uses
-// /proc and runs no external binary, so it works in a workload container
-// with no codesign and no lsof. Any other platform is refused by name.
 func platformIdentify(conn net.Conn) (int, recordedCaller, error) {
 	switch runtime.GOOS {
 	case "linux":
-		return identifyLinux(conn, "/proc")
+		return identifyViaOwnerHelper(conn)
 	case "darwin":
 		return identifyAccepted(conn)
 	default:
@@ -428,107 +426,93 @@ func platformIdentify(conn net.Conn) (int, recordedCaller, error) {
 }
 
 func identifyLinux(conn net.Conn, procRoot string) (int, recordedCaller, error) {
-	localPort, remotePort, err := connPorts(conn)
-	if err != nil {
-		return 0, recordedCaller{}, err
-	}
-	pid, uid, err := linuxPeerPIDUID(procRoot, localPort, remotePort, os.Getpid())
-	if err != nil {
-		return 0, recordedCaller{}, err
-	}
-	self, parents, truncated, err := linuxIdentity(pid, procRoot)
-	if err != nil {
-		return 0, recordedCaller{}, err
-	}
-	self.ChainTruncated = truncated
-	for _, parent := range parents {
-		self.ParentChain = append(self.ParentChain, parent.ProcessIdentity)
-	}
-	return uid, self, nil
+	return identifyLinuxContext(context.Background(), conn, procRoot)
 }
 
-func linuxIdentity(pid int, procRoot string) (recordedCaller, []recordedCaller, bool, error) {
-	got, err := attributeLinux(pid, procFSView{root: procRoot})
+func identifyLinuxContext(ctx context.Context, conn net.Conn, procRoot string) (int, recordedCaller, error) {
+	local, remote, err := connEndpoints(conn)
 	if err != nil {
-		return recordedCaller{}, nil, false, err
+		return 0, recordedCaller{}, err
 	}
-	if got.Self.ProcessIdentity == "" {
-		return recordedCaller{}, nil, false, fmt.Errorf("capture peer identity is empty")
+	pid, uid, err := linuxPeerPIDUIDContext(ctx, procRoot, local, remote, os.Getpid())
+	if err != nil {
+		return 0, recordedCaller{}, err
 	}
-	return got.Self, got.Parents, got.Truncated, nil
+	resolvedUID, caller, err := identifyPeerChain(pid, uid, procFSView{root: procRoot}, func() (int, int, error) {
+		return linuxPeerPIDUIDContext(ctx, procRoot, local, remote, os.Getpid())
+	})
+	if ctx.Err() != nil {
+		return 0, recordedCaller{}, fmt.Errorf("capture peer lookup cancelled: %w", ctx.Err())
+	}
+	return resolvedUID, caller, err
 }
 
-func connPorts(conn net.Conn) (int, int, error) {
+func linuxIdentity(pid int, procRoot string) (recordedCaller, error) {
+	chain, err := walkChain(pid, procFSView{root: procRoot})
+	if err != nil {
+		return recordedCaller{}, err
+	}
+	if chain.Process.Identity == "" {
+		return recordedCaller{}, fmt.Errorf("capture peer identity is empty")
+	}
+	return callerFromChain(chain), nil
+}
+
+func connEndpoints(conn net.Conn) (*net.TCPAddr, *net.TCPAddr, error) {
 	local, ok := conn.LocalAddr().(*net.TCPAddr)
-	if !ok || local == nil || local.Port <= 0 || local.Port > 65535 {
-		return 0, 0, fmt.Errorf("capture peer is not a tcp address")
+	if !ok || local == nil || local.IP == nil || local.Port <= 0 || local.Port > 65535 {
+		return nil, nil, fmt.Errorf("capture local endpoint is not a supported tcp address")
 	}
-	remotePort, err := peerPort(conn)
-	if err != nil {
-		return 0, 0, err
+	remote, ok := conn.RemoteAddr().(*net.TCPAddr)
+	if !ok || remote == nil || remote.IP == nil || remote.Port <= 0 || remote.Port > 65535 {
+		return nil, nil, fmt.Errorf("capture remote endpoint is not a supported tcp address")
 	}
-	return local.Port, remotePort, nil
+	return local, remote, nil
 }
 
-// procFSView reads one /proc tree. Tests point it at a fixture tree.
-type procFSView struct {
-	root string
+func linuxPeerPIDUID(procRoot string, local, remote *net.TCPAddr, selfPID int) (int, int, error) {
+	return linuxPeerPIDUIDContext(context.Background(), procRoot, local, remote, selfPID)
 }
 
-func (v procFSView) exe(pid int) (string, error) {
-	path, err := os.Readlink(filepath.Join(v.root, strconv.Itoa(pid), "exe"))
-	if err != nil {
-		return "", fmt.Errorf("capture peer exe: %w", err)
+func linuxPeerPIDUIDContext(ctx context.Context, procRoot string, local, remote *net.TCPAddr, selfPID int) (int, int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, 0, fmt.Errorf("capture peer lookup cancelled: %w", err)
 	}
-	if strings.HasSuffix(path, " (deleted)") {
-		return "", fmt.Errorf("capture peer exe %q is deleted", path)
-	}
-	return path, nil
-}
-
-func (v procFSView) stat(pid int) (string, error) {
-	body, err := os.ReadFile(filepath.Join(v.root, strconv.Itoa(pid), "stat"))
-	if err != nil {
-		return "", fmt.Errorf("capture peer stat: %w", err)
-	}
-	return string(body), nil
-}
-
-func (v procFSView) contents(path string) ([]byte, error) {
-	body, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("capture peer exe contents: %w", err)
-	}
-	return body, nil
-}
-
-// linuxPeerPIDUID finds the one established connection to this listener
-// from the remote port, then the process that owns its socket. This
-// process is excluded. No process, or two different other processes, is an
-// error. A pid whose fd directory cannot be read is skipped; such a peer
-// cannot pass the same-uid admission check, so the lookup fails closed.
-func linuxPeerPIDUID(procRoot string, localPort, remotePort, selfPID int) (int, int, error) {
 	inodes := map[string]struct{}{}
-	for _, name := range []string{"tcp", "tcp6"} {
-		body, err := os.ReadFile(filepath.Join(procRoot, "net", name))
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			return 0, 0, fmt.Errorf("capture peer lookup: %w", err)
-		}
-		found, err := tcpInodesForRemotePort(string(body), localPort, remotePort)
+	if local.Zone != "" || remote.Zone != "" {
+		found, err := scopedSocketInodes(local, remote)
 		if err != nil {
 			return 0, 0, err
 		}
 		for _, inode := range found {
 			inodes[inode] = struct{}{}
 		}
+	} else {
+		names := []string{"tcp6"}
+		if local.IP.To4() != nil && remote.IP.To4() != nil {
+			names = []string{"tcp", "tcp6"}
+		}
+		for _, name := range names {
+			body, err := os.ReadFile(filepath.Join(procRoot, "net", name))
+			if err != nil {
+				return 0, 0, fmt.Errorf("capture peer lookup: %w", err)
+			}
+			found, err := tcpInodesForEndpointsFamily(string(body), remote, local, name == "tcp6")
+			if err != nil {
+				return 0, 0, err
+			}
+			for _, inode := range found {
+				inodes[inode] = struct{}{}
+			}
+		}
 	}
-	if len(inodes) == 0 {
-		return 0, 0, fmt.Errorf("capture peer was not found")
+	if len(inodes) != 1 {
+		if len(inodes) == 0 {
+			return 0, 0, fmt.Errorf("capture peer was not found")
+		}
+		return 0, 0, fmt.Errorf("capture peer socket lookup is ambiguous: %d inodes", len(inodes))
 	}
-	pids, err := pidsOwningInodes(procRoot, inodes)
+	pids, err := pidsOwningInodesContext(ctx, procRoot, inodes)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -555,11 +539,29 @@ func pidsToRecords(pids []int) []lsofRecord {
 	return recs
 }
 
-// tcpInodesForRemotePort reads /proc/net/tcp text. The state column must be
-// 01 (ESTABLISHED) and both ports must match. The inode is field 9.
-func tcpInodesForRemotePort(text string, localPort, remotePort int) ([]string, error) {
+func tcpInodesForEndpoints(text string, local, remote *net.TCPAddr) ([]string, error) {
+	return tcpInodesForEndpointsFamily(text, local, remote, local.IP.To4() == nil)
+}
+
+func tcpInodesForEndpointsFamily(text string, local, remote *net.TCPAddr, ipv6 bool) ([]string, error) {
+	if !strings.HasSuffix(text, "\n") {
+		return nil, fmt.Errorf("capture peer socket table is incomplete")
+	}
+	lines := strings.Split(text, "\n")
+	header := strings.Fields(lines[0])
+	if len(header) < 4 || header[0] != "sl" || header[1] != "local_address" || header[2] != "rem_address" || header[3] != "st" {
+		return nil, fmt.Errorf("capture peer socket table header is invalid")
+	}
+	localAddress, err := procEndpointFamily(local, ipv6)
+	if err != nil {
+		return nil, err
+	}
+	remoteAddress, err := procEndpointFamily(remote, ipv6)
+	if err != nil {
+		return nil, err
+	}
 	var inodes []string
-	for i, line := range strings.Split(text, "\n") {
+	for i, line := range lines {
 		line = strings.TrimSpace(line)
 		if line == "" || i == 0 {
 			continue
@@ -568,20 +570,60 @@ func tcpInodesForRemotePort(text string, localPort, remotePort int) ([]string, e
 		if len(fields) < 10 {
 			return nil, fmt.Errorf("capture peer socket table has a short line")
 		}
+		if len(fields[3]) != 2 {
+			return nil, fmt.Errorf("capture peer socket table has an invalid state")
+		}
+		if _, err := strconv.ParseUint(fields[3], 16, 8); err != nil {
+			return nil, fmt.Errorf("capture peer socket table has an invalid state")
+		}
 		if fields[3] != "01" {
 			continue
 		}
-		local, err := hexPort(fields[1])
-		if err != nil || local != localPort {
+		for _, endpoint := range fields[1:3] {
+			parts := strings.Split(endpoint, ":")
+			if len(parts) != 2 || (len(parts[0]) != 8 && len(parts[0]) != 32) {
+				return nil, fmt.Errorf("capture peer socket table has an invalid endpoint")
+			}
+			if _, err := hex.DecodeString(parts[0]); err != nil {
+				return nil, fmt.Errorf("capture peer socket table has an invalid address: %w", err)
+			}
+			if _, err := hexPort(endpoint); err != nil {
+				return nil, err
+			}
+		}
+		if strings.ToUpper(fields[1]) != localAddress || strings.ToUpper(fields[2]) != remoteAddress {
 			continue
 		}
-		remote, err := hexPort(fields[2])
-		if err != nil || remote != remotePort {
-			continue
+		if _, err := strconv.ParseUint(fields[9], 10, 64); err != nil || fields[9] == "0" {
+			return nil, fmt.Errorf("capture peer socket has an invalid inode")
 		}
 		inodes = append(inodes, fields[9])
 	}
 	return inodes, nil
+}
+
+func procEndpoint(addr *net.TCPAddr) (string, error) {
+	return procEndpointFamily(addr, addr != nil && addr.IP.To4() == nil)
+}
+
+func procEndpointFamily(addr *net.TCPAddr, ipv6 bool) (string, error) {
+	if addr == nil || addr.Port <= 0 || addr.Port > 65535 || addr.Zone != "" {
+		return "", fmt.Errorf("capture endpoint is invalid")
+	}
+	var ip net.IP
+	if ipv6 {
+		ip = addr.IP.To16()
+	} else {
+		ip = addr.IP.To4()
+	}
+	if ip == nil {
+		return "", fmt.Errorf("capture endpoint IP is invalid")
+	}
+	var b strings.Builder
+	for i := 0; i < len(ip); i += 4 {
+		fmt.Fprintf(&b, "%02X%02X%02X%02X", ip[i+3], ip[i+2], ip[i+1], ip[i])
+	}
+	return fmt.Sprintf("%s:%04X", b.String(), addr.Port), nil
 }
 
 func hexPort(hostport string) (int, error) {
@@ -597,24 +639,40 @@ func hexPort(hostport string) (int, error) {
 }
 
 func pidsOwningInodes(procRoot string, inodes map[string]struct{}) ([]int, error) {
+	return pidsOwningInodesContext(context.Background(), procRoot, inodes)
+}
+
+func pidsOwningInodesContext(ctx context.Context, procRoot string, inodes map[string]struct{}) ([]int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("capture peer lookup cancelled: %w", err)
+	}
 	entries, err := os.ReadDir(procRoot)
 	if err != nil {
 		return nil, fmt.Errorf("capture peer lookup: %w", err)
 	}
 	var pids []int
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("capture peer lookup cancelled: %w", err)
+		}
 		pid, err := strconv.Atoi(entry.Name())
 		if err != nil || pid <= 0 || !entry.IsDir() {
 			continue
 		}
 		fds, err := os.ReadDir(filepath.Join(procRoot, entry.Name(), "fd"))
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("capture peer lookup incomplete for pid %d: %w", pid, err)
 		}
 		matched := false
 		for _, fd := range fds {
+			if err := ctx.Err(); err != nil {
+				return nil, fmt.Errorf("capture peer lookup cancelled: %w", err)
+			}
 			target, err := os.Readlink(filepath.Join(procRoot, entry.Name(), "fd", fd.Name()))
-			if err != nil || !strings.HasPrefix(target, "socket:[") {
+			if err != nil {
+				return nil, fmt.Errorf("capture peer lookup incomplete for pid %d fd %s: %w", pid, fd.Name(), err)
+			}
+			if !strings.HasPrefix(target, "socket:[") {
 				continue
 			}
 			if _, ok := inodes[strings.TrimSuffix(strings.TrimPrefix(target, "socket:["), "]")]; ok {

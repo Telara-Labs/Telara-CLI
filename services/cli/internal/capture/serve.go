@@ -11,15 +11,18 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/capture/ca"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/capture/tlsterm"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/discovery"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/dpop"
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/netrule"
 )
 
 // Proxy is the loopback capture listener. It forwards the mediated paths and
@@ -36,6 +39,7 @@ type Proxy struct {
 	Resolve    func(string) ([]net.IP, error)
 	Dial       func(context.Context, string, string) (net.Conn, error)
 	Reachable  func() bool
+	PolicyRoot func() (*x509.Certificate, error)
 	Now        func() time.Time
 	BypassPath string
 	Upload     func([]BypassRecord) error
@@ -49,7 +53,15 @@ type Proxy struct {
 	ReportUpload    func([]discovery.DiscoveryReport) error
 	// Intercept terminates TLS for a CONNECT host on its list. A nil value
 	// leaves the tunnel untouched.
-	Intercept *tlsterm.Terminator
+	Intercept        *tlsterm.Terminator
+	PromptOrigin     http.RoundTripper
+	prompts          promptDeclarations
+	passThrough      passThroughSet
+	modelRoutes      modelRouteSet
+	rules            ruleState
+	LocalTransparent *TransparentSettings
+	uncovered        map[UnclassifiedCase]bool
+	PrivateTunnels   bool
 	// TrustRoots is the device trust store. It is used when the profile asks
 	// for a trust check. The root is selected by ca_serial.
 	TrustRoots func() ([]*x509.Certificate, error)
@@ -110,12 +122,14 @@ func (p *Proxy) Events() []Event {
 // owned by another user is closed before a request is read.
 func (p *Proxy) Serve(ctx context.Context, ln net.Listener) error {
 	srv := &http.Server{
-		Handler: p,
+		Handler:  p,
+		ErrorLog: log.New(RedactingWriter(os.Stderr), "", log.LstdFlags),
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			ic, ok := c.(*idConn)
 			if !ok {
 				return ctx
 			}
+			ctx = context.WithValue(ctx, uidKey{}, ic.uid)
 			if ic.err != nil {
 				return context.WithValue(ctx, attrErrKey{}, ic.err)
 			}
@@ -157,7 +171,35 @@ func (p *Proxy) serveConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	host = strings.ToLower(strings.TrimSpace(host))
+	facts := p.flowFacts(r.Context(), host, port)
+	decision := p.ruleDecision(netrule.Connect, facts)
+	if !decision.Matched {
+		decision = p.ruleDecision(netrule.Hello, facts)
+	}
+	settings := p.transparentSettings()
+	literal, bare := literalCase(host)
+	if bare && decision.Action == netrule.Block && !ContractOutcome(literal, settings.Enforce, true).Refuse {
+		decision = netrule.Result{Matched: true, RuleID: decision.RuleID}
+	}
+	if decision.Action == netrule.Intercept && settings.Fail == FailClosedMode && !p.reachable() {
+		p.refuseByRule(w, r, host, decision, errors.New("your organization's rule cannot be decided while this device cannot reach Telara"))
+		return
+	}
+	if decision.Action == netrule.Block {
+		p.refuseByRule(w, r, host, decision, nil)
+		return
+	}
+	if decision.Action == netrule.ForwardToConnector {
+		p.refuseByRule(w, r, host, decision, noConnector(decision.ResourceName))
+		return
+	}
 	addr, err := DialTarget(host, port, p.profile().BlockedDestinations, p.Resolve)
+	if err != nil && !DestinationBlocked(err) && p.PrivateTunnels {
+		p.passThroughOn(r.Context(), host)
+		if !p.intercepts(host) {
+			addr, err = p.unreportedTarget(r.Context(), host, port, decision, err)
+		}
+	}
 	if err != nil {
 		if DestinationBlocked(err) {
 			w.Header().Set("Content-Type", "application/json")
@@ -177,15 +219,36 @@ func (p *Proxy) serveConnect(w http.ResponseWriter, r *http.Request) {
 		p.recordFrom(r.Context(), Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusServiceUnavailable})
 		return
 	}
-	if p.intercepts(host) {
+	p.passThroughOn(r.Context(), host)
+	if p.pinnedFallback(r.Context(), host) {
+		if rule, matched := p.blockRuleMatches(facts); ContractOutcome(CasePinnedCertificate, settings.Enforce, matched).Refuse {
+			p.refuseByRule(w, r, host, netrule.Result{RuleID: rule}, nil)
+			return
+		}
+	}
+	if p.interceptsFlow(host, decision) && !p.pinnedFallback(r.Context(), host) {
 		if err := p.trustReady(); err != nil {
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 			p.addClassifyError(err.Error())
 			p.recordFrom(r.Context(), Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusServiceUnavailable})
 			return
 		}
-		p.serveIntercept(w, r, host, sight)
+		p.serveIntercept(w, r.WithContext(context.WithValue(r.Context(), ruleKey{}, decision.RuleID)), host, sight)
 		return
+	}
+	if !decision.Matched {
+		decision = p.ruleDecision(netrule.Request, facts)
+		switch {
+		case decision.Action == netrule.Block:
+			p.refuseByRule(w, r, host, decision, nil)
+			return
+		case decision.Action == netrule.ForwardToConnector:
+			p.refuseByRule(w, r, host, decision, noConnector(decision.ResourceName))
+			return
+		case decision.Action == netrule.Intercept && p.canIssueFor(host) && p.trustReady() == nil:
+			p.serveIntercept(w, r.WithContext(context.WithValue(r.Context(), ruleKey{}, decision.RuleID)), host, sight)
+			return
+		}
 	}
 	upstream, err := p.dialUpstream(r.Context(), host, port, addr)
 	if err != nil {
@@ -210,6 +273,7 @@ func (p *Proxy) serveConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer client.Close()
+	defer p.trackFlow(facts, client, upstream)()
 	if _, err := io.WriteString(client, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
 		return
 	}
@@ -230,7 +294,19 @@ func (p *Proxy) serveConnect(w http.ResponseWriter, r *http.Request) {
 	toClient, _ = io.Copy(client, upstream)
 	wg.Wait()
 	p.finishSight(sight, toUp+toClient, false)
-	event := Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusOK, Bytes: toUp + toClient, Protocol: protocol}
+	event := Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusOK, Bytes: toUp + toClient, Protocol: protocol, Rule: decision.RuleID}
+	switch {
+	case bare:
+		event.Uncovered = string(literal)
+	case p.pinnedFallback(r.Context(), host):
+		event.Uncovered = string(CasePinnedCertificate)
+	}
+	if event.Uncovered != "" {
+		p.noteUncovered(UnclassifiedCase(event.Uncovered))
+	}
+	if p.rulesActive() && !decision.Matched && sight.Sight != SightKnown && event.Uncovered == "" {
+		return
+	}
 	if p.profile().SWG.Mode == "chain" {
 		event.UpstreamProxy = p.profile().SWG.UpstreamProxy
 	}
@@ -242,7 +318,9 @@ func (p *Proxy) serveConnect(w http.ResponseWriter, r *http.Request) {
 
 func (p *Proxy) serveForward(w http.ResponseWriter, r *http.Request) {
 	now := p.now()
-	class, ok := routeClass(r.URL.Path)
+	r.Header.Del(originHostHeader)
+	r.Header.Del(originPathHeader)
+	class, _, ok := requestRoute(r)
 	if !ok {
 		http.Error(w, fmt.Sprintf("capture path %s is not forwarded", r.URL.Path), http.StatusNotFound)
 		return
@@ -251,14 +329,7 @@ func (p *Proxy) serveForward(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
-	reachable := true
-	if p.Reachable != nil {
-		reachable = p.Reachable()
-	}
-	if reachable && p.contactOffline(now) {
-		reachable = false
-	}
-	if !reachable {
+	if !p.reachable() {
 		mode := p.profile().Mode(class)
 		decision := p.decideOffline(class, mode)
 		if decision.Bypass {
@@ -274,6 +345,10 @@ func (p *Proxy) serveForward(w http.ResponseWriter, r *http.Request) {
 			p.recordFrom(r.Context(), Event{Time: now, Class: class, Dest: r.URL.Path, Status: http.StatusServiceUnavailable})
 			return
 		}
+	}
+	if isWebSocketRequest(r) {
+		p.forwardSocket(w, r)
+		return
 	}
 	noted := &notedWriter{ResponseWriter: w}
 	event, err := p.forward(now, p.APIURL, r, noted)
@@ -293,6 +368,25 @@ func (p *Proxy) serveForward(w http.ResponseWriter, r *http.Request) {
 	p.noteContact(now)
 	_ = p.flushBypasses()
 	p.recordFrom(r.Context(), event)
+}
+
+func (p *Proxy) reachable() bool {
+	if p.Reachable != nil && !p.Reachable() {
+		return false
+	}
+	return !p.contactOffline(p.now())
+}
+
+func (p *Proxy) transparentSettings() EffectiveTransparent {
+	return Effective(p.profile().Transparent, p.LocalTransparent)
+}
+
+func (p *Proxy) pinnedFallback(ctx context.Context, host string) bool {
+	if p.Intercept == nil || p.Intercept.Fallback == nil {
+		return false
+	}
+	process, _, _, err := p.processIdentity(ctx)
+	return err == nil && p.Intercept.Fallback.IsFallback(process, host, p.now())
 }
 
 func (p *Proxy) contactOffline(now time.Time) bool {
@@ -414,17 +508,8 @@ func (p *Proxy) intercepts(host string) bool {
 	if metadataHost(host, profile.MetadataOnlyHosts) {
 		return false
 	}
-	hosts := map[string]struct{}{}
-	for _, pattern := range profile.Intercept {
-		hosts[strings.ToLower(strings.TrimSpace(pattern))] = struct{}{}
-	}
-	if len(hosts) == 0 {
-		if p.Intercept.Hosts == nil {
-			return false
-		}
-		hosts = p.Intercept.Hosts()
-	}
-	if tlsterm.RefuseSNI(host, hosts) != nil {
+	passThrough := len(p.passThrough.onHost(host)) > 0
+	if !passThrough && !p.profileIntercepts(host) {
 		return false
 	}
 	if p.Intercept != nil && p.Intercept.CA != nil {
@@ -437,10 +522,27 @@ func (p *Proxy) intercepts(host string) bool {
 		}
 		allowed, perr := material.Permits(host)
 		if perr == nil && !allowed {
+			if passThrough {
+				p.addClassifyError("pass-through server on " + host + " cannot be intercepted: the issuing CA does not permit the host")
+			}
 			return false
 		}
 	}
 	return !p.heldForGateway(host)
+}
+
+func (p *Proxy) profileIntercepts(host string) bool {
+	hosts := map[string]struct{}{}
+	for _, pattern := range p.profile().Intercept {
+		hosts[strings.ToLower(strings.TrimSpace(pattern))] = struct{}{}
+	}
+	if len(hosts) == 0 {
+		if p.Intercept == nil || p.Intercept.Hosts == nil {
+			return false
+		}
+		hosts = p.Intercept.Hosts()
+	}
+	return tlsterm.RefuseSNI(host, hosts) == nil
 }
 
 func metadataHost(host string, patterns []string) bool {
@@ -561,13 +663,16 @@ func (p *Proxy) trustReady() error {
 	return ca.Verify(material, pinned, profile.Intercept, p.now())
 }
 
-func (p *Proxy) handshakeTerminator(ctx context.Context) *tlsterm.Terminator {
+func (p *Proxy) handshakeTerminator(ctx context.Context, host string) *tlsterm.Terminator {
 	term := p.Intercept
 	if term == nil {
 		return nil
 	}
 	copied := *term
 	patterns := p.profile().Intercept
+	if len(p.passThrough.onHost(host)) > 0 {
+		patterns = append([]string{host}, patterns...)
+	}
 	if len(patterns) > 0 {
 		copied.Hosts = func() map[string]struct{} {
 			hosts := map[string]struct{}{}
@@ -601,10 +706,15 @@ func (p *Proxy) serveIntercept(w http.ResponseWriter, r *http.Request, host stri
 	if _, err := io.WriteString(client, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
 		return
 	}
-	plain, sni, err := p.handshakeTerminator(r.Context()).Handshake(r.Context(), client)
+	plain, sni, err := p.handshakeTerminator(r.Context(), host).Handshake(r.Context(), client)
 	if err != nil {
 		p.addClassifyError(err.Error())
-		p.recordFrom(r.Context(), Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusBadGateway})
+		event := Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusBadGateway}
+		if reason := tlsterm.FailureReason(err); reason != "" {
+			event.Uncovered = reason
+			p.noteUncovered(UnclassifiedCase(reason))
+		}
+		p.recordFrom(r.Context(), event)
 		return
 	}
 	defer plain.Close()
@@ -613,8 +723,49 @@ func (p *Proxy) serveIntercept(w http.ResponseWriter, r *http.Request, host stri
 		p.recordFrom(r.Context(), Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusBadGateway})
 		return
 	}
+	facts := p.flowFacts(r.Context(), host, 443)
+	if hello := p.ruleDecision(netrule.Hello, facts); hello.Action == netrule.Block {
+		p.recordFrom(r.Context(), Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusForbidden, Rule: hello.RuleID})
+		return
+	}
+	defer p.trackFlow(facts, plain, client)()
 	listener := newOneConnListener(plain)
+	promptApps := p.promptAppsFor(r.Context(), host)
+	var hijacked atomic.Bool
 	handler := http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+		if servers := p.passThrough.onHost(host); len(servers) > 0 {
+			_, registered, _ := serverFor(servers, host, req.URL.Path)
+			if registered || !p.profileIntercepts(host) {
+				p.servePassThrough(rw, req, host, servers)
+				return
+			}
+		}
+		defer func() {
+			if hijacked.Load() {
+				listener.Close()
+			}
+		}()
+		if len(promptApps) > 0 && declaresPrompt(promptApps, req.Method, req.URL.Path) {
+			p.servePromptHost(rw, req, host, promptApps)
+			return
+		}
+		facts := p.flowFacts(req.Context(), host, 443)
+		if decision := p.ruleDecision(netrule.Request, facts); decision.Action == netrule.Block {
+			writeRuleRefusal(rw, nil)
+			p.recordFrom(req.Context(), Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusForbidden, Rule: decision.RuleID})
+			return
+		}
+		p.sightMCPServer(host, req)
+		req, toTelara := p.interceptTarget(host, req)
+		if !toTelara {
+			p.recordFrom(req.Context(), Event{Time: p.now(), Class: "other", Dest: host, Bytes: max(req.ContentLength, 0)})
+			p.passToOrigin(rw, req, host)
+			return
+		}
+		if isWebSocketRequest(req) {
+			p.forwardSocket(rw, req)
+			return
+		}
 		noted := &notedWriter{ResponseWriter: rw}
 		event, err := p.forward(p.now(), p.APIURL, req, noted)
 		if err != nil {
@@ -641,8 +792,11 @@ func (p *Proxy) serveIntercept(w http.ResponseWriter, r *http.Request, host stri
 			return r.Context()
 		},
 		ConnState: func(_ net.Conn, state http.ConnState) {
-			if state == http.StateClosed {
+			switch state {
+			case http.StateClosed:
 				listener.Close()
+			case http.StateHijacked:
+				hijacked.Store(true)
 			}
 		},
 		ErrorLog: log.New(io.Discard, "", 0),
@@ -691,6 +845,7 @@ func (l *oneConnListener) Addr() net.Addr {
 }
 
 func (p *Proxy) record(event Event) {
+	event = redactEvent(event)
 	p.mu.Lock()
 	p.events = append(p.events, event)
 	p.mu.Unlock()
@@ -704,8 +859,13 @@ func (p *Proxy) recordFrom(ctx context.Context, event Event) {
 			event.Caller = caller
 		}
 	}
+	if event.Rule == "" {
+		event.Rule, _ = ctx.Value(ruleKey{}).(string)
+	}
 	p.record(event)
 }
+
+type ruleKey struct{}
 
 // prepareSight classifies a CONNECT host. An empty known list means this
 // profile is not classifying, and the connection proceeds as before. A known
@@ -736,7 +896,9 @@ func (p *Proxy) prepareSight(ctx context.Context, host string, port int) (SightR
 	pair := Pair{Host: host, Port: port, ProcessIdentity: id, Strength: strength, ClientKind: kind}
 	if ctx != nil {
 		if caller, ok := ctx.Value(attrKey{}).(recordedCaller); ok {
-			pair.ParentChain, pair.ChainTruncated = capParentChain(caller.ParentChain, caller.ChainTruncated)
+			pair.ParentChain = append([]string(nil), caller.ParentChain...)
+			pair.ChainTruncated = caller.ChainTruncated
+			pair.Chain = caller.Chain
 		}
 	}
 	return SightResult{Sight: SightKnown, Pair: pair}, nil
@@ -869,11 +1031,13 @@ func splitConnect(hostport string) (string, int, error) {
 
 type attrKey struct{}
 type attrErrKey struct{}
+type uidKey struct{}
 
 type idConn struct {
 	net.Conn
 	caller recordedCaller
 	err    error
+	uid    int
 }
 
 type admitListener struct {
@@ -903,7 +1067,7 @@ func (l *admitListener) Accept() (net.Conn, error) {
 			continue
 		}
 		if l.proxy.Identify != nil {
-			return &idConn{Conn: conn, caller: caller, err: lookupErr}, nil
+			return &idConn{Conn: conn, caller: caller, err: lookupErr, uid: uid}, nil
 		}
 		return conn, nil
 	}

@@ -44,6 +44,16 @@ func writeSandboxFixture(t *testing.T, keyMode os.FileMode, listen, method, extr
 	return path
 }
 
+func TestSandboxConfigRejectsTrailingJSONObject(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte("{}\n{}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadSandboxConfig(path); err == nil || !strings.Contains(err.Error(), "trailing or incomplete") {
+		t.Fatalf("config error %v", err)
+	}
+}
+
 func TestLoadSandboxConfig_Valid(t *testing.T) {
 	path := writeSandboxFixture(t, 0o600, "", "", "")
 	before := os.Environ()
@@ -464,6 +474,11 @@ func fakeProcTree(t *testing.T, extraPeer bool) string {
 			t.Fatal(err)
 		}
 		if exe != "" {
+			if err := os.WriteFile(filepath.Join(dir, "cmdline"), []byte(filepath.Base(exe)+"\x00"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if exe != "" {
 			if err := os.Symlink(exe, filepath.Join(dir, "exe")); err != nil {
 				t.Fatal(err)
 			}
@@ -479,8 +494,9 @@ func fakeProcTree(t *testing.T, extraPeer bool) string {
 			}
 		}
 	}
-	writeProc(4242, "4242 (agent) S 4241 4242", agentBin, "Name:\tagent\nUid:\t1000\t1000\t1000\t1000\n", map[string]string{"3": "socket:[424242]"})
-	writeProc(4241, "4241 (shell) S 1 4241", shellBin, "Name:\tshell\nUid:\t1000\t1000\t1000\t1000\n", nil)
+	writeProc(1, "1 (systemd) S 0"+strings.Repeat(" 0", 17)+" 1", shellBin, "", nil)
+	writeProc(4242, "4242 (agent) S 4241"+strings.Repeat(" 0", 17)+" 20", agentBin, "Name:\tagent\nUid:\t1000\t1000\t1000\t1000\n", map[string]string{"3": "socket:[424242]"})
+	writeProc(4241, "4241 (shell) S 1"+strings.Repeat(" 0", 17)+" 10", shellBin, "Name:\tshell\nUid:\t1000\t1000\t1000\t1000\n", nil)
 	writeProc(9999, "9999 (telara) S 1 9999", shellBin, "Name:\ttelara\nUid:\t1000\t1000\t1000\t1000\n", map[string]string{"3": "socket:[424242]"})
 	if extraPeer {
 		writeProc(4243, "4243 (other) S 1 4243", shellBin, "Name:\tother\nUid:\t1001\t1001\t1001\t1001\n", map[string]string{"3": "socket:[424242]"})
@@ -491,10 +507,13 @@ func fakeProcTree(t *testing.T, extraPeer bool) string {
 	}
 	// Local port 18437 (0x4805), remote port 43826 (0xAB32), state 01.
 	table := "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n" +
-		"   0: 0100007F:4805 0100007F:AB32 01 00000000:00000000 00:00000000 00000000  1000        0 424242 1 00000000 100 0 0 10 0\n" +
+		"   0: 0100007F:AB32 0100007F:4805 01 00000000:00000000 00:00000000 00000000  1000        0 424242 1 00000000 100 0 0 10 0\n" +
 		"   1: 0100007F:4805 0100007F:AB33 01 00000000:00000000 00:00000000 00000000  1000        0 424243 1 00000000 100 0 0 10 0\n" +
 		"   2: 0100007F:4805 0100007F:AB32 06 00000000:00000000 00:00000000 00000000  1000        0 424244 1 00000000 100 0 0 10 0\n"
 	if err := os.WriteFile(filepath.Join(netDir, "tcp"), []byte(table), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(netDir, "tcp6"), []byte("sl local_address rem_address st tx_queue rx_queue tr tm->when retrnsmt uid timeout inode\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return root
@@ -502,28 +521,41 @@ func fakeProcTree(t *testing.T, extraPeer bool) string {
 
 func TestLinuxPeer_IdentityFromProcFixture(t *testing.T) {
 	root := fakeProcTree(t, false)
-	pid, uid, err := linuxPeerPIDUID(root, 18437, 43826, 9999)
+	pid, uid, err := linuxPeerPIDUID(root, testTCP(18437), testTCP(43826), 9999)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if pid != 4242 || uid != 1000 {
 		t.Fatalf("pid %d uid %d", pid, uid)
 	}
-	self, parents, truncated, err := linuxIdentity(pid, root)
+	self, err := linuxIdentity(pid, root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if self.ProcessIdentity != pathHashIdentity([]byte("agent-binary")) || self.Strength != "path_hash" {
 		t.Fatalf("self %+v", self)
 	}
-	if truncated || len(parents) != 1 || parents[0].ProcessIdentity != pathHashIdentity([]byte("shell-binary")) {
-		t.Fatalf("parents %+v truncated %v", parents, truncated)
+	if self.ChainTruncated || len(self.ParentChain) != 2 || self.ParentChain[0] != pathHashIdentity([]byte("shell-binary")) || self.Chain.Ancestors[1].PID != 1 {
+		t.Fatalf("parents %+v truncated %v", self.ParentChain, self.ChainTruncated)
+	}
+}
+
+func TestLinuxPeer_UnreadableCommandMarksChainIncomplete(t *testing.T) {
+	for _, contents := range [][]byte{nil, []byte("unfinished")} {
+		root := fakeProcTree(t, false)
+		if err := os.WriteFile(filepath.Join(root, "4241", "cmdline"), contents, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		caller, err := linuxIdentity(4242, root)
+		if err != nil || !caller.ChainTruncated {
+			t.Fatalf("command %q: caller %+v, err %v", contents, caller, err)
+		}
 	}
 }
 
 func TestLinuxPeer_TwoOtherProcessesIsAnError(t *testing.T) {
 	root := fakeProcTree(t, true)
-	_, _, err := linuxPeerPIDUID(root, 18437, 43826, 9999)
+	_, _, err := linuxPeerPIDUID(root, testTCP(18437), testTCP(43826), 9999)
 	if err == nil || !strings.Contains(err.Error(), "found 2 processes") {
 		t.Fatalf("err %v", err)
 	}
@@ -531,7 +563,7 @@ func TestLinuxPeer_TwoOtherProcessesIsAnError(t *testing.T) {
 
 func TestLinuxPeer_NoEstablishedSocketIsAnError(t *testing.T) {
 	root := fakeProcTree(t, false)
-	_, _, err := linuxPeerPIDUID(root, 18437, 40000, 9999)
+	_, _, err := linuxPeerPIDUID(root, testTCP(18437), testTCP(40000), 9999)
 	if err == nil || err.Error() != "capture peer was not found" {
 		t.Fatalf("err %v", err)
 	}
@@ -551,17 +583,50 @@ func TestParseProcUID(t *testing.T) {
 }
 
 func TestTCPInodes_RequiresEstablishedAndBothPorts(t *testing.T) {
-	text := "hdr\n" +
+	text := "sl local_address rem_address st tx_queue rx_queue tr tm->when retrnsmt uid timeout inode\n" +
 		"   0: 0100007F:4805 0100007F:AB32 01 00000000:00000000 00:00000000 00000000  1000        0 424242 1 00000000 100 0 0 10 0\n" +
+		"   3: 0200007F:4805 0100007F:AB32 01 00000000:00000000 00:00000000 00000000  1000        0 424245 1 00000000 100 0 0 10 0\n" +
 		"   1: 0100007F:4805 0100007F:AB32 06 00000000:00000000 00:00000000 00000000  1000        0 424244 1 00000000 100 0 0 10 0\n"
-	inodes, err := tcpInodesForRemotePort(text, 18437, 43826)
+	inodes, err := tcpInodesForEndpoints(text, testTCP(18437), testTCP(43826))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(inodes) != 1 || inodes[0] != "424242" {
 		t.Fatalf("inodes %v", inodes)
 	}
-	if _, err := tcpInodesForRemotePort("hdr\n   0: short\n", 18437, 43826); err == nil {
+	if _, err := tcpInodesForEndpoints("hdr\n   0: short\n", testTCP(18437), testTCP(43826)); err == nil {
 		t.Fatal("a short socket line was accepted")
+	}
+	if _, err := tcpInodesForEndpoints("", testTCP(18437), testTCP(43826)); err == nil {
+		t.Fatal("an empty socket table was accepted")
+	}
+	if _, err := tcpInodesForEndpoints(strings.TrimSuffix(text, "\n"), testTCP(18437), testTCP(43826)); err == nil {
+		t.Fatal("an incomplete socket table was accepted")
+	}
+}
+
+func TestProcEndpointIPv6(t *testing.T) {
+	got, err := procEndpoint(&net.TCPAddr{IP: net.ParseIP("::1"), Port: 80})
+	if err != nil || got != "00000000000000000000000001000000:0050" {
+		t.Fatalf("endpoint %q err %v", got, err)
+	}
+}
+
+func TestProcEndpointIPv4MappedIPv6(t *testing.T) {
+	got, err := procEndpointFamily(testTCP(80), true)
+	if err != nil || got != "0000000000000000FFFF00000100007F:0050" {
+		t.Fatalf("endpoint %q err %v", got, err)
+	}
+}
+
+func testTCP(port int) *net.TCPAddr { return &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: port} }
+
+func TestLinuxPeer_RejectsIncompleteDescriptorScan(t *testing.T) {
+	root := fakeProcTree(t, false)
+	if err := os.RemoveAll(filepath.Join(root, "4241", "fd")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := linuxPeerPIDUID(root, testTCP(18437), testTCP(43826), 9999); err == nil || !strings.Contains(err.Error(), "incomplete") {
+		t.Fatalf("err %v", err)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"strconv"
 	"time"
 )
 
@@ -126,6 +127,7 @@ type ReceiverWait struct {
 	Version        string          `json:"version"`
 	Changed        bool            `json:"changed"`
 	CaptureProfile json.RawMessage `json:"capture_profile"`
+	NetworkRules   json.RawMessage `json:"network_rules"`
 }
 
 // RegisterEstateReceiver binds the client's DPoP key (Prover) to this device.
@@ -142,11 +144,35 @@ func (c *Client) WaitEstateReceiver(ctx context.Context, installationKey, versio
 	hc.Timeout = 90 * time.Second
 	long.HTTPClient = &hc
 	var resp ReceiverWait
-	err := long.doProved(ctx, "GET", "/v1/cli/estate-receiver/wait?installation_key="+url.QueryEscape(installationKey)+"&version="+url.QueryEscape(version), nil, &resp)
+	path := "/v1/cli/estate-receiver/wait?installation_key=" + url.QueryEscape(installationKey) + "&version=" + url.QueryEscape(version)
+	if c.AppliedRulesVersion != nil {
+		path += "&rules_version=" + strconv.FormatUint(c.AppliedRulesVersion(), 10)
+	}
+	err := long.doProved(ctx, "GET", path, nil, &resp)
 	return &resp, err
 }
 
 // MarkEscrowRestored closes an entry once it is back on the device.
 func (c *Client) MarkEscrowRestored(ctx context.Context, id string) error {
 	return c.do(ctx, "POST", "/v1/cli/estate-escrow/"+url.PathEscape(id)+"/restored", map[string]string{}, nil)
+}
+
+type CaptureDeviceCA struct {
+	CertPEM        string    `json:"cert_pem"`
+	RootSerial     string    `json:"root_serial"`
+	Serial         string    `json:"serial"`
+	NotAfter       time.Time `json:"not_after"`
+	InterceptHosts []string  `json:"intercept_hosts"`
+}
+
+func (c *Client) IssueCaptureDeviceCA(ctx context.Context, installationKey string, csrDER []byte) (*CaptureDeviceCA, error) {
+	var out CaptureDeviceCA
+	err := c.doProved(ctx, "POST", "/v1/cli/capture-ca/issue", map[string]any{
+		"installation_key": installationKey,
+		"csr_der":          csrDER,
+	}, &out)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
 }

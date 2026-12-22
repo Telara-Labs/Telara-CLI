@@ -22,17 +22,19 @@ const (
 // It has no rule fields. The integration-service parser accepts the same JSON
 // and the same golden checksum.
 type Profile struct {
-	FailMode            map[string]FailMode `json:"fail_mode"`
-	MaxOfflineSeconds   int                 `json:"max_offline_seconds"`
-	KnownAIDestinations []string            `json:"known_ai_destinations"`
-	BlockedDestinations []string            `json:"blocked_destinations"`
-	PinnedVersion       string              `json:"pinned_version"`
-	Intercept           []string            `json:"intercept,omitempty"`
-	MetadataOnlyHosts   []string            `json:"metadata_only_hosts,omitempty"`
-	BlockQUIC           bool                `json:"block_quic,omitempty"`
-	CASerial            string              `json:"ca_serial,omitempty"`
-	TrustCheck          bool                `json:"trust_check,omitempty"`
-	SWG                 SWGConfig           `json:"swg,omitempty"`
+	FailMode            map[string]FailMode  `json:"fail_mode"`
+	MaxOfflineSeconds   int                  `json:"max_offline_seconds"`
+	KnownAIDestinations []string             `json:"known_ai_destinations"`
+	BlockedDestinations []string             `json:"blocked_destinations"`
+	PinnedVersion       string               `json:"pinned_version"`
+	Intercept           []string             `json:"intercept,omitempty"`
+	MetadataOnlyHosts   []string             `json:"metadata_only_hosts,omitempty"`
+	BlockQUIC           bool                 `json:"block_quic,omitempty"`
+	PromptDryRun        bool                 `json:"prompt_dry_run,omitempty"`
+	CASerial            string               `json:"ca_serial,omitempty"`
+	TrustCheck          bool                 `json:"trust_check,omitempty"`
+	SWG                 SWGConfig            `json:"swg,omitempty"`
+	Transparent         *TransparentSettings `json:"transparent,omitempty"`
 }
 
 // SWGConfig says how this device meets an existing web gateway. An empty mode
@@ -131,6 +133,11 @@ func (p Profile) validateIntercept() error {
 	}
 	if p.CASerial != "" && !caSerialPattern.MatchString(p.CASerial) {
 		return fmt.Errorf("capture_profile ca_serial %q is not lowercase hex", p.CASerial)
+	}
+	if p.Transparent != nil {
+		if err := p.Transparent.Validate(nil); err != nil {
+			return fmt.Errorf("capture_profile %w", err)
+		}
 	}
 	return validateSWG(p.SWG)
 }

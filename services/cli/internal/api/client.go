@@ -22,7 +22,8 @@ type Client struct {
 	// Prover, when set, signs a DPoP proof for the requests that must prove the
 	// caller's key (a handoff runner's claim, input and report). It is bound to
 	// Token through the proof's ath claim.
-	Prover Prover
+	Prover              Prover
+	AppliedRulesVersion func() uint64
 }
 
 // Prover signs one RFC 9449 DPoP proof for a request.

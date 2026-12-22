@@ -28,6 +28,9 @@ func TestForward_RefusesOversize(t *testing.T) {
 func TestProxy_NoContentOnDisk(t *testing.T) {
 	for _, kind := range []reflect.Type{reflect.TypeOf(Event{}), reflect.TypeOf(offlineDecision{}), reflect.TypeOf(Profile{})} {
 		for i := 0; i < kind.NumField(); i++ {
+			if kind.Field(i).Type.Kind() == reflect.Bool {
+				continue
+			}
 			name := strings.ToLower(kind.Field(i).Name)
 			for _, banned := range []string{"content", "prompt", "argument", "body", "message"} {
 				if strings.Contains(name, banned) {

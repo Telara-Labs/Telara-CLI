@@ -42,6 +42,22 @@ func TestClaudeCode_LLMBaseURL_BackupAndRestore(t *testing.T) {
 	}
 }
 
+func TestCodexBaseURLKey(t *testing.T) {
+	home := t.TempDir()
+	w := &codexWriter{homeDir: home}
+	if _, err := w.SetLLMBaseURL(ScopeGlobal, "http://127.0.0.1:18437/"); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(filepath.Join(home, ".codex", "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), "openai_base_url") || !strings.Contains(string(body), "http://127.0.0.1:18437/v1") ||
+		strings.Contains(string(body), "OPENAI_BASE_URL") {
+		t.Fatalf("%s", body)
+	}
+}
+
 func TestCodex_LLMBaseURL_BackupAndRestore(t *testing.T) {
 	home := t.TempDir()
 	w := &codexWriter{homeDir: home}
@@ -61,7 +77,7 @@ func TestCodex_LLMBaseURL_BackupAndRestore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(body), "OPENAI_BASE_URL") || !strings.Contains(string(body), "gpt") {
+	if !strings.Contains(string(body), "openai_base_url") || !strings.Contains(string(body), "gpt") {
 		t.Fatalf("%s", body)
 	}
 	if err := w.RestoreLLMBaseURL(token); err != nil {

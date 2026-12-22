@@ -72,14 +72,38 @@ func TestInstallCaptureWritesTheUnitAndLeavesTheReceiver(t *testing.T) {
 			t.Fatalf("unit must be removed: %v", err)
 		}
 	})
-	t.Run("windows writes nothing", func(t *testing.T) {
-		_, home := useFakeMachine(t, "windows", nil)
+	t.Run("windows registers the service", func(t *testing.T) {
+		f, _ := useFakeMachine(t, "windows", nil)
+		removed := false
+		old := removeWindowsSettings
+		removeWindowsSettings = func() error { removed = true; return nil }
+		t.Cleanup(func() { removeWindowsSettings = old })
+		old2 := runCommand
+		installed := false
+		runCommand = func(name string, args ...string) ([]byte, error) {
+			out, err := old2(name, args...)
+			if len(args) > 0 && args[0] == "create" {
+				installed = true
+			}
+			if len(args) > 0 && args[0] == "query" {
+				if !installed {
+					return []byte("FAILED 1060"), errors.New("exit 1060")
+				}
+				return []byte("        STATE              : 4  RUNNING"), nil
+			}
+			return out, err
+		}
 		st, err := InstallCapture()
-		if err == nil || err.Error() != "capture is not supported on windows yet" || st.Installed {
+		if err != nil || !st.Installed {
 			t.Fatalf("%+v %v", st, err)
 		}
-		if _, err := os.Stat(filepath.Join(home, "Library", "LaunchAgents", CaptureLabel+".plist")); !os.IsNotExist(err) {
-			t.Fatal("windows wrote a unit")
+		calls := strings.Join(f.calls, "\n")
+		mustContain(t, "service calls", calls, "sc.exe create TelaraCapture", "capture run", "sc.exe sdset TelaraCapture", "sc.exe start TelaraCapture")
+		if err := UninstallCapture(); err != nil {
+			t.Fatal(err)
+		}
+		if !removed || !strings.Contains(strings.Join(f.calls, "\n"), "sc.exe delete TelaraCapture") {
+			t.Fatalf("%v %v", removed, f.calls)
 		}
 	})
 	t.Run("load failure", func(t *testing.T) {

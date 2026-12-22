@@ -3,11 +3,12 @@ package agent
 import (
 	"fmt"
 	"os"
+	"strings"
 )
 
 const (
 	claudeBaseURLEnv = "ANTHROPIC_BASE_URL"
-	codexBaseURLKey  = "OPENAI_BASE_URL"
+	codexBaseURLKey  = "openai_base_url"
 )
 
 // SetLLMBaseURL writes env.ANTHROPIC_BASE_URL in Claude Code's settings.json.
@@ -21,7 +22,47 @@ func (w *claudeCodeWriter) SetLLMBaseURL(scope Scope, url string) (RestoreToken,
 	if err != nil {
 		return RestoreToken{}, err
 	}
-	return setJSONEnv(path, claudeBaseURLEnv, url)
+	token, err := setJSONEnv(path, claudeBaseURLEnv, url)
+	if err != nil {
+		return token, err
+	}
+	return token, setBedrockBaseURLs(path, url)
+}
+
+func setBedrockBaseURLs(path, url string) error {
+	cfg, err := readJSONConfig(path)
+	if err != nil {
+		return err
+	}
+	env, _ := cfg["env"].(map[string]interface{})
+	value := func(name string) string {
+		text, _ := env[name].(string)
+		return strings.TrimSpace(text)
+	}
+	on := func(name string) bool { return value(name) == "1" || strings.EqualFold(value(name), "true") }
+	region := value("AWS_REGION")
+	if region == "" {
+		return nil
+	}
+	changed := false
+	for _, client := range []struct{ use, skipAuth, endpoint, route string }{
+		{"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_SKIP_BEDROCK_AUTH", "ANTHROPIC_BEDROCK_BASE_URL", "/mediated/bedrock/"},
+		{"CLAUDE_CODE_USE_MANTLE", "CLAUDE_CODE_SKIP_MANTLE_AUTH", "ANTHROPIC_BEDROCK_MANTLE_BASE_URL", "/mediated/mantle/"},
+	} {
+		if !on(client.use) || (!on(client.skipAuth) && value("AWS_BEARER_TOKEN_BEDROCK") == "") {
+			continue
+		}
+		target := url + client.route + region
+		if current := value(client.endpoint); current != "" && !strings.HasPrefix(current, url+"/") {
+			continue
+		}
+		env[client.endpoint] = target
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return writeJSONConfig(path, cfg)
 }
 
 // RestoreLLMBaseURL puts the Claude settings file back.
@@ -29,8 +70,6 @@ func (w *claudeCodeWriter) RestoreLLMBaseURL(token RestoreToken) error {
 	return restoreConfigBytes(token)
 }
 
-// SetLLMBaseURL writes OPENAI_BASE_URL in Codex's config.toml. Other keys are
-// left in place.
 func (w *codexWriter) SetLLMBaseURL(scope Scope, url string) (RestoreToken, error) {
 	if url == "" {
 		return RestoreToken{}, fmt.Errorf("capture base URL is empty")
@@ -39,7 +78,7 @@ func (w *codexWriter) SetLLMBaseURL(scope Scope, url string) (RestoreToken, erro
 	if err != nil {
 		return RestoreToken{}, err
 	}
-	return setTOMLKey(path, codexBaseURLKey, url)
+	return setTOMLKey(path, codexBaseURLKey, strings.TrimRight(url, "/")+"/v1")
 }
 
 // RestoreLLMBaseURL puts the Codex config file back.

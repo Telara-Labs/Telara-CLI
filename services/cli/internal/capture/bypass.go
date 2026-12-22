@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"time"
 )
 
@@ -18,7 +17,7 @@ type BypassRecord struct {
 }
 
 func readBypassFile(path string) ([]BypassRecord, error) {
-	body, err := os.ReadFile(path)
+	body, plain, err := readSealed(path)
 	if os.IsNotExist(err) {
 		return nil, nil
 	}
@@ -35,6 +34,11 @@ func readBypassFile(path string) ([]BypassRecord, error) {
 	if len(records) > offlineQueueCap {
 		return nil, fmt.Errorf("bypass queue is full")
 	}
+	if plain {
+		if err := writeBypassFile(path, records); err != nil {
+			return nil, err
+		}
+	}
 	return records, nil
 }
 
@@ -42,17 +46,7 @@ func writeBypassFile(path string, records []BypassRecord) error {
 	if records == nil {
 		records = []BypassRecord{}
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	body, err := json.Marshal(records)
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(path, body, 0o600); err != nil {
-		return err
-	}
-	return os.Chmod(path, 0o600)
+	return writeRecord(path, records)
 }
 
 // appendBypass stores one record. The record past the cap is not written.

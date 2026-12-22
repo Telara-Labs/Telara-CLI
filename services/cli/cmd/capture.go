@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -27,12 +29,22 @@ import (
 )
 
 var (
-	captureGOOS           = runtime.GOOS
-	captureNoService      bool
-	captureConfigFile     string
-	captureNonInteractive bool
-	installCapture        = schedule.InstallCapture
-	uninstallCapture      = schedule.UninstallCapture
+	captureGOOS                  = runtime.GOOS
+	captureEUID                  = os.Geteuid
+	captureNoService             bool
+	captureTransparentRedirect   bool
+	captureServiceState          = schedule.CaptureServiceState
+	captureSystemAccount         = requireSystemAccount
+	captureOwnerSandbox          bool
+	captureSandboxReadinessFile  string
+	captureConfigFile            string
+	captureNonInteractive        bool
+	installCapture               = schedule.InstallCapture
+	uninstallCapture             = schedule.UninstallCapture
+	checkCaptureOwnerHelper      = capture.CheckOwnerHelperSocket
+	startProtectedCaptureChannel = capture.StartProtectedCaptureChannel
+	checkProtectedCaptureStopped = capture.CheckProtectedCaptureServiceStopped
+	removeLegacyCapture          = removeLegacyCaptureService
 	// captureEnroll registers this device before any local setting is written.
 	captureEnroll = func() error {
 		client, err := receiverClient(true)
@@ -68,17 +80,18 @@ var (
 		if err != nil {
 			return err
 		}
+		client.AppliedRulesVersion = capture.StoredRulesVersion
 		r := &receiver.Receiver{
 			Control:         client,
 			InstallationKey: installationKey(),
 			StartVersion:    since,
-			Log:             os.Stderr,
+			Log:             capture.RedactingWriter(os.Stderr),
 			Act:             func(context.Context) error { return nil },
 			OnWait: func(w *api.ReceiverWait) {
 				if w == nil {
 					return
 				}
-				update := capture.ProfileUpdate{Version: w.Version, Raw: append(json.RawMessage(nil), w.CaptureProfile...)}
+				update := capture.ProfileUpdate{Version: w.Version, Raw: append(json.RawMessage(nil), w.CaptureProfile...), Rules: append(json.RawMessage(nil), w.NetworkRules...)}
 				select {
 				case <-ctx.Done():
 				case updates <- update:
@@ -87,7 +100,7 @@ var (
 		}
 		err = r.Run(ctx)
 		if errors.Is(err, receiver.ErrNotBound) {
-			fmt.Fprintln(os.Stderr, err)
+			fmt.Fprintln(capture.RedactingWriter(os.Stderr), err)
 			stop(err)
 			return nil
 		}
@@ -114,25 +127,29 @@ func captureLaptopConfig() (capture.LaptopConfig, error) {
 	default:
 		return capture.LaptopConfig{}, err
 	}
-	return capture.LaptopConfig{
-		APIURL:          apiURL,
-		MCPKey:          key,
-		InstallationKey: installationKey(),
-		ReportUpload: func(reports []discovery.DiscoveryReport) error {
-			client, err := receiverClient(false)
-			if err != nil {
-				return err
-			}
-			return capture.UploadReports(context.Background(), client, reports)
-		},
-	}, nil
+	cfg, err := capture.DefaultLaptopConfig()
+	if err != nil {
+		return capture.LaptopConfig{}, err
+	}
+	cfg.APIURL, cfg.MCPKey, cfg.InstallationKey = apiURL, key, installationKey()
+	cfg.ReportUpload = func(reports []discovery.DiscoveryReport) error {
+		client, err := receiverClient(false)
+		if err != nil {
+			return err
+		}
+		return capture.UploadReports(context.Background(), client, reports)
+	}
+	return cfg, nil
 }
 
 func init() {
 	captureInstallCmd.Flags().BoolVar(&captureNoService, "no-service", false, "point clients at the proxy without installing the background service")
 	captureRunCmd.Flags().StringVar(&captureConfigFile, "config-file", "", "read the workload proxy configuration from this file")
+	captureRunCmd.Flags().BoolVar(&captureTransparentRedirect, "transparent", false, "redirect this host's TCP traffic here with nftables (Linux, needs CAP_NET_ADMIN)")
 	captureRunCmd.Flags().BoolVar(&captureNonInteractive, "non-interactive", false, "refuse any prompt")
-	captureCmd.AddCommand(captureInstallCmd, captureRunCmd, captureStatusCmd, captureUninstallCmd)
+	captureOwnerEnrollCmd.Flags().BoolVar(&captureOwnerSandbox, "sandbox", false, "use the root-managed sandbox configuration for this user")
+	captureSandboxReadinessCmd.Flags().StringVar(&captureSandboxReadinessFile, "config-file", "", "read the sandbox configuration from this file")
+	captureCmd.AddCommand(captureInstallCmd, capturePrepareCmd, captureOwnerInstallCmd, captureStandaloneInstallCmd, captureStandaloneSandboxCmd, captureStandaloneRecoverCmd, captureOwnerEnrollCmd, captureOwnerRemoveCmd, captureRunCmd, captureStatusCmd, captureSandboxReadinessCmd, captureUninstallCmd, captureOwnerHelperCmd, captureOwnerWorkerCmd, captureOwnerServiceWorkerCmd, captureRootOwnerWorkerCmd, captureStandaloneOwnerChildCmd, captureOwnerIdentityWorkerCmd, captureOwnerReadinessWorkerCmd)
 	rootCmd.AddCommand(captureCmd)
 }
 
@@ -149,13 +166,228 @@ var captureInstallCmd = &cobra.Command{
 	},
 }
 
+var capturePrepareCmd = &cobra.Command{
+	Use: "prepare", Short: "Enroll this device and reserve the capture port", Args: cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error { return prepareCaptureCommand() },
+}
+
+func prepareCaptureCommand() error {
+	if captureGOOS == "linux" {
+		if err := removeLegacyCapture(); err != nil {
+			return err
+		}
+	}
+	if err := captureEnroll(); err != nil {
+		return err
+	}
+	_, err := capture.EnsurePort()
+	return err
+}
+
+func removeLegacyCaptureService() error {
+	path, err := schedule.CaptureUnitPath()
+	if err != nil {
+		return err
+	}
+	info, err := os.Lstat(path)
+	missing := os.IsNotExist(err)
+	if err != nil && !missing {
+		return fmt.Errorf("legacy capture service unavailable: %w", err)
+	}
+	if !missing && !info.Mode().IsRegular() {
+		return fmt.Errorf("legacy capture unit is not a regular file")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	unit := schedule.CaptureLabel + ".service"
+	if missing {
+		out, err := exec.CommandContext(ctx, "systemctl", "--user", "show", unit, "--property=LoadState,ActiveState").Output()
+		if err != nil {
+			return fmt.Errorf("legacy capture service state unavailable: %w", err)
+		}
+		state := strings.Split(strings.TrimSpace(string(out)), "\n")
+		seen := map[string]bool{}
+		for _, line := range state {
+			if seen[line] {
+				return fmt.Errorf("legacy capture service state is ambiguous")
+			}
+			seen[line] = true
+		}
+		if len(seen) == 2 && seen["LoadState=not-found"] && seen["ActiveState=inactive"] {
+			return nil
+		}
+		return fmt.Errorf("legacy capture service has no unit file but is not confirmed absent and inactive")
+	}
+	if out, err := exec.CommandContext(ctx, "systemctl", "--user", "disable", "--now", unit).CombinedOutput(); err != nil {
+		return fmt.Errorf("cannot stop legacy capture service: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	out, err := exec.CommandContext(ctx, "systemctl", "--user", "show", unit, "--property=ActiveState").Output()
+	if err != nil || (strings.TrimSpace(string(out)) != "ActiveState=inactive" && strings.TrimSpace(string(out)) != "ActiveState=failed") {
+		return fmt.Errorf("legacy capture service is not confirmed stopped")
+	}
+	current, err := os.Lstat(path)
+	if err != nil || !os.SameFile(info, current) {
+		return fmt.Errorf("legacy capture unit changed during removal")
+	}
+	if err := os.Remove(path); err != nil {
+		return fmt.Errorf("cannot remove legacy capture unit: %w", err)
+	}
+	if out, err := exec.CommandContext(ctx, "systemctl", "--user", "daemon-reload").CombinedOutput(); err != nil {
+		return fmt.Errorf("legacy capture unit removed but service manager reload failed: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func configureOwnerService(cmd *cobra.Command, args []string, enable bool) error {
+	uid, err := strconv.ParseUint(args[0], 10, 32)
+	if err != nil || uid == 0 || strconv.FormatUint(uid, 10) != args[0] {
+		return fmt.Errorf("protected capture UID must be a non-root numeric UID")
+	}
+	var configureErr error
+	if enable && captureOwnerSandbox {
+		configureErr = capture.ConfigureProtectedCaptureSandboxService(cmd.Context(), uint32(uid))
+	} else {
+		configureErr = capture.ConfigureProtectedCaptureService(cmd.Context(), uint32(uid), enable)
+	}
+	if configureErr != nil {
+		return configureErr
+	}
+	if enable && captureOwnerSandbox {
+		fmt.Printf("protected sandbox service enabled; run capture sandbox-readiness --config-file /etc/telara/capture-sandbox-%d.json as the service user\n", uid)
+	} else if enable {
+		fmt.Println("protected service enabled; run capture install as the prepared user to verify readiness")
+	} else {
+		fmt.Println("protected service disabled")
+	}
+	return nil
+}
+
+var captureOwnerEnrollCmd = &cobra.Command{
+	Use: "owner-enroll UID", Short: "Enable the root-managed capture service for a prepared user", Args: cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error { return configureOwnerService(cmd, args, true) },
+}
+
+var captureOwnerInstallCmd = &cobra.Command{
+	Use: "owner-install ASSET_DIRECTORY", Short: "Install root-controlled capture service assets", Args: cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if err := capture.InstallAndRestartProtectedCaptureAssets(cmd.Context(), args[0]); err != nil {
+			return err
+		}
+		fmt.Println("capture assets installed and active services restarted")
+		return nil
+	},
+}
+
+var captureStandaloneInstallCmd = &cobra.Command{
+	Use: "owner-install-standalone ASSET_DIRECTORY", Short: "Install the protected binary for a non-systemd host", Args: cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error { return capture.InstallStandaloneCaptureBinary(args[0]) },
+}
+
+var captureStandaloneSandboxCmd = &cobra.Command{
+	Use: "sandbox-supervise UID [UID...]", Short: "Run protected sandbox services on a non-systemd host", Args: cobra.MinimumNArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		uids := make([]uint32, 0, len(args))
+		seen := make(map[uint32]bool, len(args))
+		for _, arg := range args {
+			uid, err := strconv.ParseUint(arg, 10, 32)
+			if err != nil || uid == 0 || strconv.FormatUint(uid, 10) != arg || seen[uint32(uid)] {
+				return fmt.Errorf("standalone capture UIDs must be distinct canonical non-root numbers")
+			}
+			seen[uint32(uid)] = true
+			uids = append(uids, uint32(uid))
+		}
+		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return capture.RunStandaloneSandbox(ctx, uids)
+	},
+}
+
+var captureStandaloneRecoverCmd = &cobra.Command{
+	Use: "sandbox-recover UID", Short: "Recover stopped standalone capture resources", Args: cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		uid, err := strconv.ParseUint(args[0], 10, 32)
+		if err != nil || uid == 0 || strconv.FormatUint(uid, 10) != args[0] {
+			return fmt.Errorf("standalone capture UID invalid")
+		}
+		return capture.RecoverStandaloneSandbox(uint32(uid))
+	},
+}
+
+var captureOwnerRemoveCmd = &cobra.Command{
+	Use: "owner-remove UID", Short: "Disable the root-managed capture service for a user", Args: cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error { return configureOwnerService(cmd, args, false) },
+}
+
 var captureRunCmd = &cobra.Command{
 	Use:   "run",
 	Short: "Listen on the recorded capture port",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		return runCaptureCommand(ctx)
+		return capture.RedactError(runCaptureCommand(ctx))
+	},
+}
+
+var captureOwnerHelperCmd = &cobra.Command{
+	Use:    "owner-helper",
+	Hidden: true,
+	Args:   cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return capture.RunOwnerEvidenceHelper(ctx)
+	},
+}
+
+var captureOwnerWorkerCmd = &cobra.Command{
+	Use: "owner-helper-worker", Hidden: true, Args: cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error { return capture.RunOwnerEvidenceWorker() },
+}
+
+var captureOwnerServiceWorkerCmd = &cobra.Command{
+	Use: "owner-service-worker UID PID", Hidden: true, Args: cobra.ExactArgs(2),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		uid, err := strconv.ParseUint(args[0], 10, 32)
+		if err != nil || uid == 0 || strconv.FormatUint(uid, 10) != args[0] {
+			return fmt.Errorf("capture service UID invalid")
+		}
+		pid, err := strconv.Atoi(args[1])
+		if err != nil || pid <= 0 || strconv.Itoa(pid) != args[1] {
+			return fmt.Errorf("capture service PID invalid")
+		}
+		return capture.RunOwnerServiceWorker(uint32(uid), pid)
+	},
+}
+
+var captureRootOwnerWorkerCmd = &cobra.Command{
+	Use: "root-owner-worker", Hidden: true, Args: cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error { return capture.RunRootSandboxOwnerWorker() },
+}
+
+var captureStandaloneOwnerChildCmd = &cobra.Command{
+	Use: "owner-standalone-child UID", Hidden: true, Args: cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		uid, err := strconv.ParseUint(args[0], 10, 32)
+		if err != nil || uid == 0 || strconv.FormatUint(uid, 10) != args[0] {
+			return fmt.Errorf("standalone capture UID invalid")
+		}
+		return capture.RunStandaloneCaptureChild(uint32(uid))
+	},
+}
+
+var captureOwnerIdentityWorkerCmd = &cobra.Command{
+	Use: "owner-identity-worker", Hidden: true, Args: cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error { return capture.RunOwnerIdentityWorker() },
+}
+
+var captureOwnerReadinessWorkerCmd = &cobra.Command{
+	Use: "owner-readiness-worker PORT", Hidden: true, Args: cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		port, err := strconv.Atoi(args[0])
+		if err != nil || port <= 0 || port > 65535 || strconv.Itoa(port) != args[0] {
+			return fmt.Errorf("capture readiness port invalid")
+		}
+		return capture.RunOwnerReadinessWorker(port)
 	},
 }
 
@@ -164,6 +396,24 @@ var captureStatusCmd = &cobra.Command{
 	Short: "Show the capture unit, the port, and what is not covered",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		fmt.Print(captureStatusText())
+		return nil
+	},
+}
+
+var captureSandboxReadinessCmd = &cobra.Command{
+	Use: "sandbox-readiness", Short: "Verify the protected sandbox listener", Args: cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if captureSandboxReadinessFile == "" {
+			return fmt.Errorf("sandbox readiness requires --config-file")
+		}
+		cfg, err := capture.LoadSandboxConfig(captureSandboxReadinessFile)
+		if err != nil {
+			return err
+		}
+		if err := capture.CheckOwnerHelperSocketForPort(cfg.ListenPort); err != nil {
+			return err
+		}
+		fmt.Println("protected sandbox capture is ready")
 		return nil
 	},
 }
@@ -181,6 +431,36 @@ func runCaptureCommand(ctx context.Context) error {
 		cfg, err := capture.LoadSandboxConfig(captureConfigFile)
 		if err != nil {
 			return err
+		}
+		if captureGOOS == "linux" {
+			if captureEUID() == 0 {
+				finish, err := capture.BeginRootSandboxEvidence()
+				if err != nil {
+					return err
+				}
+				defer finish()
+				return capture.RunSandbox(ctx, cfg)
+			}
+			runCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			errs, err := startProtectedCaptureChannel(runCtx)
+			if err != nil {
+				return err
+			}
+			channelDone := make(chan error, 1)
+			go func() {
+				err := <-errs
+				if err != nil {
+					cancel()
+				}
+				channelDone <- err
+			}()
+			runErr := capture.RunSandbox(runCtx, cfg)
+			cancel()
+			if channelErr := <-channelDone; channelErr != nil {
+				return channelErr
+			}
+			return runErr
 		}
 		return capture.RunSandbox(ctx, cfg)
 	}
@@ -205,7 +485,7 @@ func runCaptureCommand(ctx context.Context) error {
 	since := ""
 	if first != nil {
 		since = first.Version
-		updates <- capture.ProfileUpdate{Version: first.Version, Raw: append(json.RawMessage(nil), first.CaptureProfile...)}
+		updates <- capture.ProfileUpdate{Version: first.Version, Raw: append(json.RawMessage(nil), first.CaptureProfile...), Rules: append(json.RawMessage(nil), first.NetworkRules...)}
 	}
 	go func() {
 		if err := captureProfileLoop(runCtx, stop, updates, since); err != nil && runCtx.Err() == nil {
@@ -215,6 +495,18 @@ func runCaptureCommand(ctx context.Context) error {
 	cfg, cfgErr := captureLaptopConfig()
 	if cfgErr != nil {
 		return cfgErr
+	}
+	cfg.Transparent = captureTransparentRedirect
+	if captureGOOS == "linux" {
+		errs, err := startProtectedCaptureChannel(runCtx)
+		if err != nil {
+			return err
+		}
+		go func() {
+			if err, ok := <-errs; ok && err != nil {
+				stop(err)
+			}
+		}()
 	}
 	err = captureListen(runCtx, updates, cfg)
 	stopMu.Lock()
@@ -238,7 +530,24 @@ func capturePrompt(why string) error {
 
 func installCaptureCommand(noService bool) error {
 	if captureGOOS == "windows" {
-		return fmt.Errorf("capture is not supported on windows yet")
+		return installWindowsCaptureCommand(noService)
+	}
+	if captureGOOS == "linux" {
+		if noService {
+			return fmt.Errorf("Linux capture requires a root-managed protected service")
+		}
+		if err := checkCaptureOwnerHelper(); err != nil {
+			return fmt.Errorf("prepare capture and enable its root-managed service before configuring clients: %w", err)
+		}
+		port, err := capture.EnsurePort()
+		if err != nil {
+			return err
+		}
+		if err := pointCaptureClients(port); err != nil {
+			return err
+		}
+		fmt.Println("protected capture service installed")
+		return nil
 	}
 	if err := captureEnroll(); err != nil {
 		return err
@@ -252,6 +561,27 @@ func installCaptureCommand(noService bool) error {
 	}
 	if noService {
 		return nil
+	}
+	st, err := installCapture()
+	if err != nil {
+		return err
+	}
+	fmt.Printf("capture service installed %s\n", st.Path)
+	return nil
+}
+
+func installWindowsCaptureCommand(noService bool) error {
+	if noService {
+		return fmt.Errorf("capture on Windows runs as the %s service, --no-service is not supported", capture.CaptureServiceName)
+	}
+	if err := captureSystemAccount(); err != nil {
+		return err
+	}
+	if err := captureEnroll(); err != nil {
+		return err
+	}
+	if _, err := capture.EnsurePort(); err != nil {
+		return err
 	}
 	st, err := installCapture()
 	if err != nil {
@@ -304,11 +634,7 @@ func pointCaptureClients(port int) error {
 		restoreCapture(saved)
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		restoreCapture(saved)
-		return err
-	}
-	if err := os.WriteFile(path, body, 0o600); err != nil {
+	if err := capture.WriteRestoreRecord(path, body); err != nil {
 		restoreCapture(saved)
 		return err
 	}
@@ -316,11 +642,19 @@ func pointCaptureClients(port int) error {
 }
 
 func uninstallCaptureCommand() error {
+	if captureGOOS == "linux" {
+		if err := checkProtectedCaptureStopped(context.Background(), uint32(os.Getuid())); err != nil {
+			return fmt.Errorf("disable the protected service with capture owner-remove before uninstalling: %w", err)
+		}
+		if err := removeLegacyCapture(); err != nil {
+			return err
+		}
+	}
 	path, err := captureRestorePath()
 	if err != nil {
 		return err
 	}
-	body, err := os.ReadFile(path)
+	body, err := capture.ReadRestoreRecord(path)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -336,8 +670,10 @@ func uninstallCaptureCommand() error {
 			return err
 		}
 	}
-	if err := uninstallCapture(); err != nil {
-		return err
+	if captureGOOS != "linux" {
+		if err := uninstallCapture(); err != nil {
+			return err
+		}
 	}
 	fmt.Println("capture removed")
 	return nil
@@ -368,7 +704,18 @@ func captureRestorePath() (string, error) {
 func captureStatusText() string {
 	var lines []string
 	if captureGOOS == "windows" {
-		lines = append(lines, "capture is not supported on windows yet")
+		if state, err := captureServiceState(); err != nil {
+			lines = append(lines, err.Error())
+		} else {
+			lines = append(lines, "capture service "+state)
+		}
+		if statePath, err := capture.StatePath(); err == nil {
+			if _, err := os.Stat(filepath.Join(filepath.Dir(statePath), "ca", "key.pem")); err == nil {
+				lines = append(lines, "device key is a DPAPI protected file, not held by a TPM")
+			}
+		}
+	} else if captureGOOS == "linux" {
+		lines = append(lines, "capture uses a root-managed protected service")
 	} else {
 		path, err := schedule.CaptureUnitPath()
 		if err != nil {
@@ -384,11 +731,22 @@ func captureStatusText() string {
 		lines = append(lines, err.Error())
 	} else if body, err := os.ReadFile(statePath); err == nil {
 		var st capture.State
-		if json.Unmarshal(body, &st) == nil && st.Port > 0 {
+		if json.Unmarshal(body, &st) == nil && st.Port > 0 && st.Port <= 65535 {
 			lines = append(lines, fmt.Sprintf("port %d", st.Port))
-			if captureListening(st.Port) {
+			if captureGOOS == "linux" {
+				if err := checkCaptureOwnerHelper(); err != nil {
+					lines = append(lines, "capture readiness unavailable: "+err.Error())
+				} else {
+					lines = append(lines, "running")
+					if err := capture.RecordLastSeen(time.Now()); err != nil {
+						lines = append(lines, "capture last-seen update failed: "+err.Error())
+					}
+				}
+			} else if captureListening(st.Port) {
 				lines = append(lines, "running")
-				_ = capture.RecordLastSeen(time.Now())
+				if err := capture.RecordLastSeen(time.Now()); err != nil {
+					lines = append(lines, "capture last-seen update failed: "+err.Error())
+				}
 			} else {
 				lines = append(lines, "not running")
 				alert, sentence := capture.AbsenceAlert(st.LastSeen, time.Now())
@@ -396,7 +754,13 @@ func captureStatusText() string {
 					lines = append(lines, alert, sentence)
 				}
 			}
+		} else {
+			lines = append(lines, "capture state is invalid")
 		}
+	} else if os.IsNotExist(err) {
+		lines = append(lines, "capture is not prepared")
+	} else {
+		lines = append(lines, "capture state unavailable: "+err.Error())
 	}
 	statusPath, err := capture.StatusPath()
 	if err != nil {
@@ -410,7 +774,15 @@ func captureStatusText() string {
 			lines = append(lines, capture.StatusSentences(snap)...)
 		}
 	}
-	lines = append(lines, "a failed peer lookup follows the fail closed mode")
+	coexistCtx, cancelCoexist := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancelCoexist()
+	lines = append(lines, capture.CoexistSentences(capture.DetectCoexisting(coexistCtx))...)
+	if version := capture.StoredRulesVersion(); version > 0 {
+		lines = append(lines, fmt.Sprintf("network rules version %d applied", version))
+	} else {
+		lines = append(lines, "no network rules delivered")
+	}
+	lines = append(lines, "a failed peer lookup closes the connection")
 	lines = append(lines, capture.RawGitPushUncovered)
 	lines = append(lines, capture.OtherUserUncovered)
 	lines = append(lines, capture.ProxySettingsIgnoredGap)

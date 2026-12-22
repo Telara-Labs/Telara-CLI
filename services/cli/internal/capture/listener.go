@@ -2,6 +2,7 @@ package capture
 
 import (
 	"fmt"
+	"log"
 	"net"
 )
 
@@ -22,17 +23,13 @@ func listenCapture(port int) (net.Listener, error) {
 	return ln, nil
 }
 
-// admitPeer closes a connection owned by another user. A lookup failure
-// follows the class fail mode. Fail open forwards and leaves the caller
-// unreported. Fail closed closes the connection.
-func admitPeer(peerUID, serviceUID int, lookupErr error, mode FailMode) (closeConn bool, unreported bool) {
+func admitPeer(peerUID, serviceUID int, lookupErr error, _ FailMode) (closeConn bool, unreported bool) {
 	if lookupErr != nil {
-		if mode == FailOpen {
-			return false, true
-		}
+		log.Printf("capture peer admission refused: %v", RedactError(lookupErr))
 		return true, false
 	}
 	if peerUID != serviceUID {
+		log.Print("capture peer admission refused: peer belongs to another user")
 		return true, false
 	}
 	return false, false

@@ -32,7 +32,9 @@ type Event struct {
 	InspectedBy   string
 	// Protocol is the name sniffed from the first tunneled bytes. The bytes
 	// themselves are not a field.
-	Protocol string
+	Protocol  string
+	Rule      string
+	Uncovered string
 }
 
 // recordedCaller is the proven identity kept with an event. It stores the
@@ -46,4 +48,5 @@ type recordedCaller struct {
 	ProcessIdentity string
 	ParentChain     []string
 	ChainTruncated  bool
+	Chain           *ProcessChain
 }

@@ -32,11 +32,13 @@ type Pair struct {
 	Class string `json:"class,omitempty"`
 	// ParentChain is the parents of the leaf, nearest first. It is not part
 	// of the pair identity, so two chains for one process stay one count.
-	ParentChain    []string `json:"parent_chain,omitempty"`
-	ChainTruncated bool     `json:"chain_truncated,omitempty"`
+	ParentChain    []string      `json:"parent_chain,omitempty"`
+	ChainTruncated bool          `json:"chain_truncated,omitempty"`
+	Chain          *ProcessChain `json:"chain,omitempty"`
 	// Protocol is tls, http, ssh, or unknown. It splits the count. The sniffed
 	// bytes are not stored.
-	Protocol string `json:"protocol,omitempty"`
+	Protocol  string `json:"protocol,omitempty"`
+	ServerURL string `json:"server_url,omitempty"`
 }
 
 // Observation is the counters for one pair.
@@ -49,25 +51,25 @@ type Observation struct {
 	Blocked     int
 }
 
-// ObservedStore is ~/.telara/capture/observed.json, mode 0600. Tests pass a
-// temp path.
 type ObservedStore struct {
 	path         string
 	day          string
 	accepted     int
 	dropped      int
 	overflow     bool
+	withheld     map[string]int
 	observations map[string]Observation
 	reports      reportArm
 	mu           sync.Mutex
 }
 
 type observedFile struct {
-	Day          string        `json:"day"`
-	Accepted     int           `json:"accepted"`
-	Dropped      int           `json:"dropped"`
-	Overflow     bool          `json:"overflow"`
-	Observations []Observation `json:"observations"`
+	Day          string         `json:"day"`
+	Accepted     int            `json:"accepted"`
+	Dropped      int            `json:"dropped"`
+	Overflow     bool           `json:"overflow"`
+	Observations []Observation  `json:"observations"`
+	Withheld     map[string]int `json:"withheld,omitempty"`
 }
 
 // ObservationsPath is ~/.telara/capture/observed.json, beside state.json.
@@ -90,8 +92,8 @@ func BypassPath() (string, error) {
 
 // OpenObservedStore reads the file, or starts empty when it is absent.
 func OpenObservedStore(path string) (*ObservedStore, error) {
-	s := &ObservedStore{path: path, observations: map[string]Observation{}}
-	body, err := os.ReadFile(path)
+	s := &ObservedStore{path: path, observations: map[string]Observation{}, withheld: map[string]int{}}
+	body, plain, err := readSealed(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return s, nil
@@ -106,11 +108,23 @@ func OpenObservedStore(path string) (*ObservedStore, error) {
 	s.accepted = file.Accepted
 	s.dropped = file.Dropped
 	s.overflow = file.Overflow
+	for reason, count := range file.Withheld {
+		s.withheld[reason] = count
+	}
 	for _, obs := range file.Observations {
 		if stringsContainPath(obs.Host) {
 			return nil, fmt.Errorf("capture observation host %q contains a path", obs.Host)
 		}
+		if pairHoldsSecret(obs.Pair) {
+			s.withheld[identityWithheld]++
+			continue
+		}
 		s.observations[pairKey(obs.Pair)] = obs
+	}
+	if plain {
+		if err := s.save(); err != nil {
+			return nil, err
+		}
 	}
 	return s, nil
 }
@@ -137,7 +151,15 @@ func (s *ObservedStore) Record(p Pair, bytes int64, blocked bool, now time.Time)
 		s.dropped = 0
 		s.overflow = false
 	}
-	p.ParentChain, p.ChainTruncated = capParentChain(p.ParentChain, p.ChainTruncated)
+	if pairHoldsSecret(p) {
+		s.withheld[identityWithheld]++
+		if err := s.save(); err != nil {
+			return false, err
+		}
+		return false, ErrUnredactable
+	}
+	p.ParentChain = redactTexts(p.ParentChain)
+	p.Chain = redactChain(p.Chain)
 	key := pairKey(p)
 	if existing, ok := s.observations[key]; ok {
 		existing.LastSeen = now.UTC()
@@ -146,9 +168,10 @@ func (s *ObservedStore) Record(p Pair, bytes int64, blocked bool, now time.Time)
 		if existing.Class == "" {
 			existing.Class = p.Class
 		}
-		if len(p.ParentChain) > 0 {
+		if len(p.ParentChain) > 0 || p.Chain != nil {
 			existing.ParentChain = p.ParentChain
 			existing.ChainTruncated = p.ChainTruncated
+			existing.Chain = p.Chain
 		}
 		if blocked {
 			existing.Blocked++
@@ -213,7 +236,10 @@ func lessObservation(a, b Observation) bool {
 	if a.ClientKind != b.ClientKind {
 		return a.ClientKind < b.ClientKind
 	}
-	return a.Protocol < b.Protocol
+	if a.Protocol != b.Protocol {
+		return a.Protocol < b.Protocol
+	}
+	return a.ServerURL < b.ServerURL
 }
 
 // OverflowSentence is the status line for a day that refused new pairs at
@@ -242,37 +268,29 @@ func (s *ObservedStore) ReportArmed() (sight bool, flush bool) {
 	return s.reports.sightArmed, s.reports.flushArmed
 }
 
+func (s *ObservedStore) Withheld() map[string]int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]int{}
+	for reason, count := range s.withheld {
+		out[reason] = count
+	}
+	return out
+}
+
 func (s *ObservedStore) save() error {
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
-		return err
-	}
 	obs, _, _ := s.snapshot()
-	body, err := json.Marshal(observedFile{
-		Day: s.day, Accepted: s.accepted, Dropped: s.dropped, Overflow: s.overflow, Observations: obs,
+	return writeRecord(s.path, observedFile{
+		Day: s.day, Accepted: s.accepted, Dropped: s.dropped, Overflow: s.overflow, Observations: obs, Withheld: s.withheld,
 	})
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(s.path, body, 0o600); err != nil {
-		return err
-	}
-	return os.Chmod(s.path, 0o600)
 }
 
 func pairKey(p Pair) string {
-	return p.Host + "\n" + fmt.Sprint(p.Port) + "\n" + p.ProcessIdentity + "\n" + p.Strength + "\n" + p.ClientKind + "\n" + p.Protocol
-}
-
-// capParentChain keeps the nearest 16 parents. A longer chain is truncated.
-func capParentChain(chain []string, truncated bool) ([]string, bool) {
-	if len(chain) > 16 {
-		chain = chain[:16]
-		truncated = true
+	key := p.Host + "\n" + fmt.Sprint(p.Port) + "\n" + p.ProcessIdentity + "\n" + p.Strength + "\n" + p.ClientKind + "\n" + p.Protocol
+	if p.ServerURL != "" {
+		key += "\n" + p.ServerURL
 	}
-	if len(chain) == 0 {
-		return nil, truncated
-	}
-	return append([]string(nil), chain...), truncated
+	return key
 }
 
 func stringsContainPath(host string) bool {

@@ -52,7 +52,7 @@ func TestServe_ProfileFromTheWaitBlocksTheHost(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	updates := make(chan ProfileUpdate, 1)
-	go applyProfileUpdates(ctx, proxy, updates)
+	go applyProfileUpdates(ctx, proxy, updates, nil)
 	updates <- ProfileUpdate{Version: "v1", Raw: json.RawMessage(`{"fail_mode":{"llm":"fail_closed","mcp":"fail_closed","other":"fail_closed"},"max_offline_seconds":600,"blocked_destinations":["api.moonshot.cn"]}`)}
 	deadline := time.Now().Add(2 * time.Second)
 	for len(proxy.profile().BlockedDestinations) != 1 {

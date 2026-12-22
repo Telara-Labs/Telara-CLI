@@ -28,17 +28,21 @@ type sealGrantRequest struct {
 
 // requestSealGrant asks the gateway for a handle. An empty API URL is not a grant.
 var requestSealGrant = func(req sealGrantRequest) (string, error) {
-	if strings.TrimSpace(sealAPIURL) == "" {
-		return "", fmt.Errorf("capture seal grant is not configured")
-	}
 	if prefs == nil {
 		return "", fmt.Errorf("not logged in — run: telara login")
+	}
+	cfg, err := captureLaptopConfig()
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(cfg.APIURL) == "" {
+		return "", fmt.Errorf("capture seal grant is not configured")
 	}
 	client, err := receiverClient(true)
 	if err != nil {
 		return "", err
 	}
-	client.BaseURL = strings.TrimRight(sealAPIURL, "/")
+	client.BaseURL = strings.TrimRight(cfg.APIURL, "/")
 	var out struct {
 		Handle string `json:"handle"`
 	}
@@ -57,9 +61,6 @@ var requestSealGrant = func(req sealGrantRequest) (string, error) {
 	}
 	return out.Handle, nil
 }
-
-// sealAPIURL is the gateway base. Empty means the command cannot ask for a grant.
-var sealAPIURL string
 
 var (
 	sealCredential string

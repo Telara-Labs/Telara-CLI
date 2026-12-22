@@ -70,7 +70,7 @@ func TestRenewalRetry_DoublesUntilOneHour(t *testing.T) {
 	}
 }
 
-func TestArmRenewal_FiresAtHalfLifeAndExpiredStatusStopsInterception(t *testing.T) {
+func TestArmRenewal_FiresWhenDueAndExpiredStatusStopsInterception(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {

@@ -2,6 +2,7 @@ package capture
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,6 +18,9 @@ const UpdatesSentence = "updates, brew upgrade telara"
 type StatusSnapshot struct {
 	PinnedVersion string   `json:"pinned_version"`
 	Closed        []string `json:"closed,omitempty"`
+	Uncovered     []string `json:"uncovered,omitempty"`
+	Transparent   []string `json:"transparent,omitempty"`
+	Certificate   string   `json:"certificate,omitempty"`
 }
 
 // StatusPath is ~/.telara/capture/status.json.
@@ -37,6 +41,41 @@ func (p *Proxy) writePinnedVersion(version string) error {
 		return err
 	}
 	snap.PinnedVersion = version
+	return writeStatusSnapshot(p.StatusPath, snap)
+}
+
+func (p *Proxy) writeCertificate(line string) error {
+	if p == nil || p.StatusPath == "" {
+		return nil
+	}
+	snap, err := ReadStatus(p.StatusPath)
+	if err != nil && !isMissing(err) {
+		return err
+	}
+	snap.Certificate = line
+	return writeStatusSnapshot(p.StatusPath, snap)
+}
+
+func (p *Proxy) writeTransparent() error {
+	if p == nil || p.StatusPath == "" {
+		return nil
+	}
+	snap, err := ReadStatus(p.StatusPath)
+	if err != nil && !isMissing(err) {
+		return err
+	}
+	snap.Transparent = p.transparentSettings().Sentences()
+	managed := p.profile().Transparent
+	if managed == nil {
+		managed = &TransparentSettings{}
+	}
+	body, err := json.Marshal(managed)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(p.StatusPath), "managed-transparent.json"), body, 0o600); err != nil {
+		return err
+	}
 	return writeStatusSnapshot(p.StatusPath, snap)
 }
 
@@ -100,18 +139,10 @@ func ReadStatus(path string) (StatusSnapshot, error) {
 	return snap, nil
 }
 
+func isMissing(err error) bool { return errors.Is(err, os.ErrNotExist) }
+
 func writeStatusSnapshot(path string, snap StatusSnapshot) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	body, err := json.Marshal(snap)
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(path, body, 0o600); err != nil {
-		return err
-	}
-	return os.Chmod(path, 0o600)
+	return writeRecord(path, snap)
 }
 
 // StatusSentences is the status text for a snapshot. An empty pin is shown
@@ -126,6 +157,15 @@ func StatusSentences(snap StatusSnapshot) []string {
 	lines := []string{UpdatesSentence, pin}
 	for _, class := range snap.Closed {
 		lines = append(lines, class+" is closed, bypass queue is full")
+	}
+	lines = append(lines, snap.Transparent...)
+	if snap.Certificate != "" {
+		lines = append(lines, snap.Certificate)
+	}
+	for _, reason := range snap.Uncovered {
+		if sentence := UnclassifiedSentence(UnclassifiedCase(reason)); sentence != "" {
+			lines = append(lines, "not captured, "+sentence)
+		}
 	}
 	return lines
 }

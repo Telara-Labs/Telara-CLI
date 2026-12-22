@@ -98,9 +98,9 @@ func TestFlushBypasses_ClearsTheClosedClassAndKeepsThePin(t *testing.T) {
 	if err != nil || snap.PinnedVersion != "1.2.3" || len(snap.Closed) != 0 || proxy.queue.closed["llm"] {
 		t.Fatalf("%+v closed %v %v", snap, proxy.queue.closed, err)
 	}
-	kept, err := os.ReadFile(bypass)
-	if err != nil || string(kept) != "[]" {
-		t.Fatalf("queue %s %v", kept, err)
+	kept, err := readBypassFile(bypass)
+	if err != nil || len(kept) != 0 {
+		t.Fatalf("queue %v %v", kept, err)
 	}
 }
 
@@ -127,9 +127,9 @@ func TestFlushBypasses_FailedUploadKeepsTheClosedClass(t *testing.T) {
 	if err != nil || snap.PinnedVersion != "1.2.3" || len(snap.Closed) != 1 || !proxy.queue.closed["llm"] {
 		t.Fatalf("%+v %v", snap, err)
 	}
-	body, err := os.ReadFile(bypass)
-	if err != nil || !strings.Contains(string(body), "/mcp") {
-		t.Fatalf("queue %s %v", body, err)
+	kept, err := readBypassFile(bypass)
+	if err != nil || len(kept) != 1 || kept[0].Class != "llm" || kept[0].Dest != "/mcp" {
+		t.Fatalf("queue %v %v", kept, err)
 	}
 }
 

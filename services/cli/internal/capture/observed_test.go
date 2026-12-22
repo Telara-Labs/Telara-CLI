@@ -147,8 +147,8 @@ func TestObservedStore_ParentChainDoesNotSplitTheCount(t *testing.T) {
 		t.Fatal(err)
 	}
 	obs, _, _ := store.Snapshot()
-	if len(obs) != 1 || len(obs[0].ParentChain) != 16 || !obs[0].ChainTruncated || obs[0].ParentChain[15] != "/bin/parent" {
-		t.Fatalf("capped %+v", obs)
+	if len(obs) != 1 || len(obs[0].ParentChain) != 17 || obs[0].ChainTruncated || obs[0].ParentChain[16] != "/bin/parent" {
+		t.Fatalf("chain %+v", obs)
 	}
 	again := pair
 	again.ParentChain = nil
@@ -156,7 +156,7 @@ func TestObservedStore_ParentChainDoesNotSplitTheCount(t *testing.T) {
 		t.Fatalf("first %v err %v", first, err)
 	}
 	obs, _, _ = store.Snapshot()
-	if len(obs) != 1 || obs[0].Connections != 2 || len(obs[0].ParentChain) != 16 || strings.Contains(pairKey(obs[0].Pair), "/bin/parent") {
+	if len(obs) != 1 || obs[0].Connections != 2 || len(obs[0].ParentChain) != 17 || strings.Contains(pairKey(obs[0].Pair), "/bin/parent") {
 		t.Fatalf("%+v key %s", obs, pairKey(obs[0].Pair))
 	}
 }

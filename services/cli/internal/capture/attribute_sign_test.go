@@ -27,6 +27,22 @@ func TestCodesign_MissingFieldsKeepTheHash(t *testing.T) {
 	}
 }
 
+func TestCodesign_PlatformAndAdHocBinaries(t *testing.T) {
+	platform := identityFromCodesign("Identifier=com.apple.curl\nAuthority=Software Signing\nTeamIdentifier=not set\n", "sha256:abc")
+	if platform.ProcessIdentity != "apple:com.apple.curl" || platform.Strength != "signed" {
+		t.Fatalf("%+v", platform)
+	}
+	for _, text := range []string{
+		"Identifier=a.out\nSignature=adhoc\nTeamIdentifier=not set\n",
+		"Identifier=a.out\nTeamIdentifier=not set\n",
+	} {
+		got := identityFromCodesign(text, "sha256:abc")
+		if got.ProcessIdentity != "sha256:abc" || got.ProcessKind != "unsigned" {
+			t.Fatalf("%+v", got)
+		}
+	}
+}
+
 func TestCodesign_ParserDoesNotExec(t *testing.T) {
 	body, err := os.ReadFile("attribute_sign.go")
 	if err != nil {

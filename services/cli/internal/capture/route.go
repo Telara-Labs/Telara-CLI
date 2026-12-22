@@ -21,10 +21,13 @@ const callerAttestationHeader = "X-Telara-Caller-Attestation"
 // forwardedPaths are the only paths the capture proxy sends to Telara.
 // Anything else is refused and is not sent upstream.
 func routeClass(path string) (string, bool) {
-	switch path {
-	case "/mediated/v1/messages", "/mediated/v1/chat/completions", "/v1/messages", "/v1/chat/completions":
+	if strings.HasPrefix(path, "/mediated/") {
 		return "llm", true
-	case "/mcp", "/mcp/sse", "/mcp/message":
+	}
+	switch path {
+	case "/v1/messages", "/v1/messages/count_tokens", "/v1/chat/completions", "/v1/responses", "/v1/models":
+		return "llm", true
+	case "/mcp", "/mcp/sse", "/mcp/message", "/a2a":
 		return "mcp", true
 	default:
 		return "", false
@@ -32,16 +35,12 @@ func routeClass(path string) (string, bool) {
 }
 
 // upstreamPathOf is the path sent to Telara. An unmodified provider request
-// arrives as /v1/messages or /v1/chat/completions, either pointed straight
-// at this proxy by a base URL setting or decrypted from a CONNECT tunnel.
 // The mediated core serves those calls only under /mediated, so the proxy
 // rewrites the provider path. An already mediated path is unchanged.
 func upstreamPathOf(path string) string {
 	switch path {
-	case "/v1/messages":
-		return "/mediated/v1/messages"
-	case "/v1/chat/completions":
-		return "/mediated/v1/chat/completions"
+	case "/v1/messages", "/v1/messages/count_tokens", "/v1/chat/completions", "/v1/responses", "/v1/models":
+		return "/mediated" + path
 	default:
 		return path
 	}
@@ -88,7 +87,7 @@ func forwardOnce(now time.Time, base string, req *http.Request, mcpKey string, d
 }
 
 func forwardWith(now time.Time, base string, req *http.Request, mcpKey string, dst http.ResponseWriter, deviceKey *dpop.Key, client *http.Client) (Event, error) {
-	class, ok := routeClass(req.URL.Path)
+	class, upstreamPath, ok := requestRoute(req)
 	if !ok {
 		return Event{}, fmt.Errorf("capture path %s is not forwarded", req.URL.Path)
 	}
@@ -114,7 +113,7 @@ func forwardWith(now time.Time, base string, req *http.Request, mcpKey string, d
 			return Event{}, err
 		}
 	}
-	target := strings.TrimRight(base, "/") + upstreamPathOf(req.URL.Path)
+	target := strings.TrimRight(base, "/") + upstreamPath
 	if req.URL.RawQuery != "" {
 		target += "?" + req.URL.RawQuery
 	}
@@ -153,18 +152,15 @@ func forwardWith(now time.Time, base string, req *http.Request, mcpKey string, d
 	return Event{
 		Time:   now,
 		Class:  class,
-		Dest:   upstreamPathOf(req.URL.Path),
+		Dest:   upstreamPath,
 		Status: resp.StatusCode,
 		Bytes:  int64(len(bodyBytes)) + n,
 	}, nil
 }
 
 // presentedTelaraToken returns the credential the upstream request carries
-// in its Telara slot. An X-Telara-Api-Key header wins. Otherwise an MCP
-// bearer is the credential, and an LLM bearer counts only with the Telara
-// key prefix the gateway extracts.
 func presentedTelaraToken(upstream *http.Request, class string) string {
-	if value := upstream.Header.Get("X-Telara-Api-Key"); value != "" {
+	if value := upstream.Header.Get("X-Telara-Api-Key"); value != "" && upstream.URL.Path != "/a2a" {
 		return value
 	}
 	auth := upstream.Header.Get("Authorization")
@@ -206,22 +202,22 @@ func attestUpstream(upstream *http.Request, req *http.Request, class string, bod
 		sum := sha256.Sum256(bodyBytes)
 		extra["cap_bh"] = base64.RawURLEncoding.EncodeToString(sum[:])
 	}
-	truncated := caller.ChainTruncated
-	if len(caller.ParentChain) > 16 {
-		truncated = true
-	}
-	limit := len(caller.ParentChain)
-	if limit > 16 {
-		limit = 16
-	}
-	if limit > 0 {
-		chain := make([]any, 0, limit)
-		for _, parent := range caller.ParentChain[:limit] {
-			chain = append(chain, map[string]any{"k": "path", "i": parent})
+	if len(caller.ParentChain) > 0 {
+		chain := make([]any, 0, len(caller.ParentChain))
+		for i, parent := range caller.ParentChain {
+			entry := map[string]any{"k": "path", "i": parent}
+			if caller.Chain != nil && i < len(caller.Chain.Ancestors) {
+				ancestor := caller.Chain.Ancestors[i]
+				entry["k"] = ancestor.Kind
+				if ancestor.ClientKind != "" {
+					entry["c"] = ancestor.ClientKind
+				}
+			}
+			chain = append(chain, entry)
 		}
 		extra["cap_chain"] = chain
 	}
-	if truncated {
+	if caller.ChainTruncated {
 		extra["cap_trunc"] = true
 	}
 	proof, err := deviceKey.ProofWithClaims(req.Method, upstream.URL.String(), token, extra)

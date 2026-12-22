@@ -33,6 +33,11 @@ func TestLsofPeer_PicksTheOtherProcessAndItsUID(t *testing.T) {
 }
 
 func TestLsofPeer_RefusesAmbiguousOrBrokenOutput(t *testing.T) {
+	for _, incomplete := range []string{"p10\ncnode\n", "p10\nnx\np11\n", "p10\nnx"} {
+		if _, err := parseLsofRecords(incomplete); err == nil {
+			t.Fatalf("accepted incomplete lsof output %q", incomplete)
+		}
+	}
 	recs, err := parseLsofRecords("p10\nnx\np11\nny\n")
 	if err != nil {
 		t.Fatal(err)
@@ -91,5 +96,54 @@ func TestLookupPeerUID_UsesLsofThenPSAndDoesNotGuess(t *testing.T) {
 	}
 	if _, err := lookupPeerUID(context.Background(), 54000, 99, nil); err == nil || err.Error() != "capture peer lookup is not configured" {
 		t.Fatal(err)
+	}
+}
+
+func TestLookupPeerTupleMatchesBothEndpoints(t *testing.T) {
+	run := func(_ context.Context, name string, args ...string) ([]byte, error) {
+		if name == "/usr/sbin/lsof" {
+			return []byte("p10\nn127.0.0.1:54000->127.0.0.1:18437\np11\nn127.0.0.1:54000->127.0.0.1:9999\n"), nil
+		}
+		return []byte("501\n"), nil
+	}
+	pid, uid, err := lookupPeerTuple(context.Background(), testTCP(18437), testTCP(54000), 99, run)
+	if err != nil || pid != 10 || uid != 501 {
+		t.Fatalf("pid %d uid %d err %v", pid, uid, err)
+	}
+	bad := func(context.Context, string, ...string) ([]byte, error) {
+		return []byte("p10\nn127.0.0.1:54000\n"), nil
+	}
+	if _, _, err := lookupPeerTuple(context.Background(), testTCP(18437), testTCP(54000), 99, bad); err == nil {
+		t.Fatal("accepted incomplete tuple")
+	}
+}
+
+func TestLookupPeerTupleIPv6AndNonLoopback(t *testing.T) {
+	for _, tc := range []struct{ local, remote, output, query string }{
+		{"[::1]:18437", "[::1]:54000", "p10\nn[::1]:54000->[::1]:18437\n", "[::1]:54000"},
+		{"[fe80::1%en0]:18437", "[fe80::2%en0]:54000", "p10\nn[fe80::2%en0]:54000->[fe80::1%en0]:18437\n", "[fe80::2%en0]:54000"},
+		{"192.0.2.10:18437", "192.0.2.20:54000", "p10\nn192.0.2.20:54000->192.0.2.10:18437\n", "192.0.2.20:54000"},
+	} {
+		local, err := numericTCPEndpoint(tc.local)
+		if err != nil {
+			t.Fatal(err)
+		}
+		remote, err := numericTCPEndpoint(tc.remote)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run := func(_ context.Context, name string, args ...string) ([]byte, error) {
+			if name == "/usr/sbin/lsof" {
+				if !strings.Contains(strings.Join(args, " "), tc.query) {
+					t.Fatalf("args %v", args)
+				}
+				return []byte(tc.output), nil
+			}
+			return []byte("501\n"), nil
+		}
+		pid, _, err := lookupPeerTuple(context.Background(), local, remote, 99, run)
+		if err != nil || pid != 10 {
+			t.Fatalf("pid %d err %v", pid, err)
+		}
 	}
 }

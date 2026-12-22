@@ -242,3 +242,73 @@ func TestForward_ClientAttestationIsNeverForwardedUnattested(t *testing.T) {
 		t.Fatalf("client attestation forwarded unattested: %q", sawAttestation)
 	}
 }
+
+func attestedClaims(t *testing.T, caller recordedCaller) map[string]any {
+	t.Helper()
+	key, err := dpop.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "http://capture.local/mcp", nil)
+	req = req.WithContext(context.WithValue(req.Context(), attrKey{}, caller))
+	upstream := httptest.NewRequest(http.MethodPost, "http://gateway.local/mcp", nil)
+	upstream.Header.Set("X-Telara-Api-Key", "telara_mcp_key")
+	attestUpstream(upstream, req, "mcp", nil, key)
+	proof := upstream.Header.Get(callerAttestationHeader)
+	if proof == "" {
+		t.Fatal("no attestation was produced")
+	}
+	return decodeProofClaims(t, proof)
+}
+
+func TestForwardA2AUsesBearerBoundDeviceProof(t *testing.T) {
+	var path, query, proof, auth string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path, query = r.URL.Path, r.URL.RawQuery
+		proof, auth = r.Header.Get(callerAttestationHeader), r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer upstream.Close()
+	key, err := dpop.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "http://capture.local/a2a?request=1", strings.NewReader(`{"jsonrpc":"2.0"}`))
+	req.Header.Set("Authorization", "Bearer a2a-token")
+	req.Header.Set("X-Telara-Api-Key", "other-key")
+	req.Header.Set(callerAttestationHeader, "forged")
+	req = req.WithContext(context.WithValue(req.Context(), attrKey{}, recordedCaller{Reported: true, ClientKind: "cursor", ProcessKind: "path", ProcessIdentity: "/bin/cursor"}))
+	event, err := forwardWith(time.Unix(10, 0), upstream.URL, req, "", nil, key, http.DefaultClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path != "/a2a" || query != "request=1" || auth != "Bearer a2a-token" || event.Class != "mcp" {
+		t.Fatalf("path=%q query=%q auth=%q event=%+v", path, query, auth, event)
+	}
+	if proof == "" || proof == "forged" {
+		t.Fatalf("invalid proof %q", proof)
+	}
+	claims := decodeProofClaims(t, proof)
+	sum := sha256.Sum256([]byte("a2a-token"))
+	if claims["ath"] != base64.RawURLEncoding.EncodeToString(sum[:]) || claims["htu"] != upstream.URL+"/a2a" || claims["cap_client"] != "cursor" {
+		t.Fatalf("claims=%v", claims)
+	}
+}
+
+func TestForwardA2AWithoutDeviceKeyStripsClientProof(t *testing.T) {
+	var proof string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proof = r.Header.Get(callerAttestationHeader)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer upstream.Close()
+	req := httptest.NewRequest(http.MethodPost, "http://capture.local/a2a", nil)
+	req.Header.Set("Authorization", "Bearer token")
+	req.Header.Set(callerAttestationHeader, "forged")
+	if _, err := forwardOnce(time.Now(), upstream.URL, req, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if proof != "" {
+		t.Fatalf("forwarded client proof %q", proof)
+	}
+}

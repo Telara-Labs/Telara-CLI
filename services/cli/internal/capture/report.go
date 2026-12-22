@@ -97,14 +97,19 @@ func assertionFor(scope string, item Observation) (discovery.ResourceAssertion, 
 	if item.Class == "mcp" {
 		kind = discovery.ResourceKindMCPServerDeployment
 	}
+	transport := "connect"
+	if item.ServerURL != "" {
+		transport = "http"
+	}
 	return discovery.ResourceAssertion{
 		SourceScope:             scope,
 		SourceAssertionID:       "capture/v1:" + hex.EncodeToString(sum[:])[:16],
 		ProviderNamespace:       "capture_proxy",
 		ResourceKind:            kind,
 		ServerName:              item.Host,
-		Transport:               "connect",
+		Transport:               transport,
 		EndpointHost:            item.Host,
+		EndpointIdentity:        item.ServerURL,
 		ControlState:            discovery.WireControlDiscoveredUnmediated,
 		ObservedAt:              item.LastSeen.UTC().Format(time.RFC3339),
 		ObservedProcessIdentity: item.ProcessIdentity,

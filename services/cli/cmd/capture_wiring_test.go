@@ -46,3 +46,14 @@ func TestCaptureLaptopConfig_WiresAPIURLAndStoredKey(t *testing.T) {
 		t.Fatalf("MCP key %q", cfg.MCPKey)
 	}
 }
+
+func TestCaptureRunConfigHasTerminatorAndRoots(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cfg, err := captureLaptopConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Intercept == nil || cfg.TrustRoots == nil {
+		t.Fatal("the run command must start with the terminator and trust roots")
+	}
+}

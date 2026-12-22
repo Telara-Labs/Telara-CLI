@@ -30,17 +30,7 @@ func StatePath() (string, error) {
 }
 
 func writeStateFile(path string, s State) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	body, err := json.Marshal(s)
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(path, body, 0o600); err != nil {
-		return err
-	}
-	return os.Chmod(path, 0o600)
+	return writeRecord(path, s)
 }
 
 func readStateFile(path string) (State, error) {

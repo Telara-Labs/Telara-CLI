@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/agent"
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/auth"
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/config"
 )
 
 func TestCaptureSeal_WritesTheHandleAndRefusesASubscriptionOrARealKey(t *testing.T) {
@@ -116,11 +118,57 @@ func TestPostSealGrant_PostsTheRequestAndRefusesAnEmptyURL(t *testing.T) {
 
 func TestRequestSealGrant_RefusesWhenNotLoggedIn(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	previous := sealAPIURL
-	sealAPIURL = "https://api.telara.dev"
-	t.Cleanup(func() { sealAPIURL = previous })
+	old := prefs
+	prefs = nil
+	t.Cleanup(func() { prefs = old })
 	_, err := requestSealGrant(sealGrantRequest{Credential: "reg_3f1c", Hosts: []string{"api.anthropic.com"}, Models: []string{"claude-*"}, TTLSeconds: 60})
 	if err == nil || !strings.Contains(err.Error(), "not logged in") {
 		t.Fatal(err)
+	}
+}
+
+func TestSealUsesConfiguredAPIURL(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	handle := "tsl_" + strings.Repeat("A", 54)
+	called := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/cli/sealed-grants" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		if r.Header.Get("Authorization") == "" || r.Header.Get("DPoP") == "" {
+			t.Error("missing authentication or proof")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"handle":"`+handle+`"}`)
+	}))
+	defer server.Close()
+	old := prefs
+	prefs = &config.Prefs{APIURL: server.URL}
+	t.Cleanup(func() { prefs = old })
+	if err := auth.SaveToken(server.URL, "test-token"); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.Save(prefs); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TELARA_API_URL", "")
+	oldCredential, oldClient, oldCheck, oldURL := sealCredential, sealClient, disableBackgroundVersionCheck, rootAPIURL
+	disableBackgroundVersionCheck = true
+	rootAPIURL = ""
+	t.Cleanup(func() {
+		sealCredential, sealClient, disableBackgroundVersionCheck, rootAPIURL = oldCredential, oldClient, oldCheck, oldURL
+		rootCmd.SetArgs(nil)
+	})
+	rootCmd.SetArgs([]string{"capture", "seal", "--credential", "reg_test", "--client", "claude-code"})
+	if err := rootCmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if !called {
+		t.Fatal("configured API did not receive the grant request")
+	}
+	settings, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), ".claude", "settings.json"))
+	if err != nil || !strings.Contains(string(settings), handle) {
+		t.Fatalf("handle not saved in client settings: %v", err)
 	}
 }

@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -16,6 +17,92 @@ import (
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/capture"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/schedule"
 )
+
+func TestLinuxCaptureInstallChecksOwnerBeforeEnrollment(t *testing.T) {
+	oldOS, oldCheck, oldEnroll := captureGOOS, checkCaptureOwnerHelper, captureEnroll
+	t.Cleanup(func() { captureGOOS, checkCaptureOwnerHelper, captureEnroll = oldOS, oldCheck, oldEnroll })
+	captureGOOS = "linux"
+	checkCaptureOwnerHelper = func() error { return errors.New("owner socket unavailable") }
+	enrolled := false
+	captureEnroll = func() error { enrolled = true; return nil }
+	err := installCaptureCommand(false)
+	if err == nil || !strings.Contains(err.Error(), "owner socket unavailable") || enrolled {
+		t.Fatalf("enrolled %v error %v", enrolled, err)
+	}
+}
+
+func TestLinuxCaptureInstallUsesPreparedProtectedService(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	oldOS, oldCheck, oldEnroll, oldInstall := captureGOOS, checkCaptureOwnerHelper, captureEnroll, installCapture
+	t.Cleanup(func() {
+		captureGOOS, checkCaptureOwnerHelper, captureEnroll, installCapture = oldOS, oldCheck, oldEnroll, oldInstall
+	})
+	captureGOOS = "linux"
+	if _, err := capture.EnsurePort(); err != nil {
+		t.Fatal(err)
+	}
+	checkCaptureOwnerHelper = func() error { return nil }
+	captureEnroll = func() error { t.Fatal("install repeated enrollment"); return nil }
+	installCapture = func() (schedule.Status, error) {
+		t.Fatal("installed an unprotected user service")
+		return schedule.Status{}, nil
+	}
+	if err := installCaptureCommand(false); err != nil {
+		t.Fatal(err)
+	}
+	if err := installCaptureCommand(true); err == nil {
+		t.Fatal("accepted unprotected no-service mode")
+	}
+}
+
+func TestProtectedCaptureServiceRejectsInvalidUID(t *testing.T) {
+	for _, uid := range []string{"", "0", "-1", "01", "alice", "4294967296"} {
+		if err := configureOwnerService(captureOwnerEnrollCmd, []string{uid}, true); err == nil {
+			t.Fatalf("accepted UID %q", uid)
+		}
+	}
+}
+
+func TestLinuxCapturePrepareStopsIfLegacyMigrationFails(t *testing.T) {
+	oldOS, oldRemove, oldEnroll := captureGOOS, removeLegacyCapture, captureEnroll
+	t.Cleanup(func() { captureGOOS, removeLegacyCapture, captureEnroll = oldOS, oldRemove, oldEnroll })
+	captureGOOS = "linux"
+	removeLegacyCapture = func() error { return errors.New("legacy service is active") }
+	captureEnroll = func() error { t.Fatal("enrolled before legacy migration"); return nil }
+	if err := prepareCaptureCommand(); err == nil || !strings.Contains(err.Error(), "legacy service is active") {
+		t.Fatalf("prepare error %v", err)
+	}
+}
+
+func TestLinuxCaptureUninstallRequiresStoppedProtectedService(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	oldOS, oldCheck, oldUninstall := captureGOOS, checkProtectedCaptureStopped, uninstallCapture
+	t.Cleanup(func() { captureGOOS, checkProtectedCaptureStopped, uninstallCapture = oldOS, oldCheck, oldUninstall })
+	captureGOOS = "linux"
+	checkProtectedCaptureStopped = func(context.Context, uint32) error { return errors.New("service active") }
+	uninstallCapture = func() error { t.Fatal("uninstall continued while service active"); return nil }
+	if err := uninstallCaptureCommand(); err == nil || !strings.Contains(err.Error(), "service active") {
+		t.Fatalf("uninstall error %v", err)
+	}
+}
+
+func TestLinuxCaptureStatusDoesNotTreatAnUnverifiedListenerAsReady(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	oldOS, oldCheck := captureGOOS, checkCaptureOwnerHelper
+	t.Cleanup(func() { captureGOOS, checkCaptureOwnerHelper = oldOS, oldCheck })
+	captureGOOS = "linux"
+	if _, err := capture.EnsurePort(); err != nil {
+		t.Fatal(err)
+	}
+	checkCaptureOwnerHelper = func() error { return errors.New("identity proof unavailable") }
+	status := captureStatusText()
+	if !strings.Contains(status, "capture readiness unavailable: identity proof unavailable") {
+		t.Fatalf("status %s", status)
+	}
+	if strings.Contains("\n"+status+"\n", "\nrunning\n") {
+		t.Fatalf("unverified status reported running: %s", status)
+	}
+}
 
 func TestCaptureInstallPointsClientsAndUninstallRestoresThem(t *testing.T) {
 	home := t.TempDir()
@@ -80,7 +167,7 @@ func TestCaptureInstallPointsClientsAndUninstallRestoresThem(t *testing.T) {
 	if !strings.Contains(string(claude), "ANTHROPIC_BASE_URL") || !strings.Contains(string(claude), port) {
 		t.Fatalf("claude settings %s", claude)
 	}
-	if !strings.Contains(string(codex), "OPENAI_BASE_URL") || !strings.Contains(string(codex), port) {
+	if !strings.Contains(string(codex), "openai_base_url") || !strings.Contains(string(codex), port) {
 		t.Fatalf("codex config %s", codex)
 	}
 	status := captureStatusText()
@@ -94,7 +181,7 @@ func TestCaptureInstallPointsClientsAndUninstallRestoresThem(t *testing.T) {
 		"apps that ignore proxy settings are not covered",
 		"not covered, no documented base URL setting",
 		"base URL set",
-		"a failed peer lookup follows the fail closed mode",
+		"a failed peer lookup closes the connection",
 	} {
 		if !strings.Contains(status, want) {
 			t.Fatalf("status missing %q\n%s", want, status)
@@ -118,13 +205,19 @@ func TestCaptureInstallRefusesWhenEnrollmentFails(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	previousEnroll, previousRevoked := captureEnroll, captureRevoked
+	previousOwnerCheck := checkCaptureOwnerHelper
+	previousRemove := removeLegacyCapture
+	removeLegacyCapture = func() error { return nil }
+	checkCaptureOwnerHelper = func() error { return nil }
 	captureEnroll = func() error { return fmt.Errorf("register the capture device: not logged in") }
 	captureRevoked = func(context.Context) (bool, *api.ReceiverWait, error) { return true, nil, nil }
 	t.Cleanup(func() {
 		captureEnroll = previousEnroll
 		captureRevoked = previousRevoked
+		checkCaptureOwnerHelper = previousOwnerCheck
+		removeLegacyCapture = previousRemove
 	})
-	if err := installCaptureCommand(false); err == nil || err.Error() != "register the capture device: not logged in" {
+	if err := prepareCaptureCommand(); err == nil || err.Error() != "register the capture device: not logged in" {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".claude")); !os.IsNotExist(err) {
@@ -235,8 +328,15 @@ func TestCaptureUninstallRestoresBytesAndAFailedUndoKeepsTheUnit(t *testing.T) {
 }
 
 func TestCaptureRunSandboxDoesNotPollAndCannotPrompt(t *testing.T) {
+	previousOS := captureGOOS
+	previousEUID := captureEUID
+	previousStart := startProtectedCaptureChannel
+	captureGOOS = "darwin"
 	previousRevoked, previousConfig, previousPrompt := captureRevoked, captureConfigFile, captureNonInteractive
 	t.Cleanup(func() {
+		captureGOOS = previousOS
+		captureEUID = previousEUID
+		startProtectedCaptureChannel = previousStart
 		captureRevoked, captureConfigFile, captureNonInteractive = previousRevoked, previousConfig, previousPrompt
 	})
 	captureRevoked = func(context.Context) (bool, *api.ReceiverWait, error) {
@@ -270,30 +370,54 @@ func TestCaptureRunSandboxDoesNotPollAndCannotPrompt(t *testing.T) {
 	if err := runCaptureCommand(ctx); err != nil {
 		t.Fatal(err)
 	}
+	captureGOOS = "linux"
+	captureEUID = func() int { return 1000 }
+	startProtectedCaptureChannel = func(context.Context) (<-chan error, error) {
+		return nil, fmt.Errorf("protected sandbox channel unavailable")
+	}
+	if err := runCaptureCommand(context.Background()); err == nil || !strings.Contains(err.Error(), "protected sandbox channel unavailable") {
+		t.Fatalf("sandbox startup error %v", err)
+	}
 	captureNonInteractive = true
 	if err := capturePrompt("login"); err == nil || err.Error() != "capture cannot prompt: login" {
 		t.Fatal(err)
 	}
 }
 
-func TestCaptureInstallOnWindowsWritesNothing(t *testing.T) {
+func TestCaptureInstallOnWindowsWritesNoClientSetting(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	oldOS, oldInstall := captureGOOS, installCapture
-	t.Cleanup(func() { captureGOOS, installCapture = oldOS, oldInstall })
+	oldOS, oldInstall, oldEnroll, oldAccount, oldState := captureGOOS, installCapture, captureEnroll, captureSystemAccount, captureServiceState
+	t.Cleanup(func() {
+		captureGOOS, installCapture, captureEnroll, captureSystemAccount, captureServiceState = oldOS, oldInstall, oldEnroll, oldAccount, oldState
+	})
 	captureGOOS = "windows"
+	captureServiceState = func() (string, error) { return "RUNNING", nil }
+	captureEnroll = func() error { return nil }
+	captureSystemAccount = func() error { return fmt.Errorf("not the system account") }
 	installCapture = func() (schedule.Status, error) {
-		t.Fatal("windows called the service installer")
+		t.Fatal("installed under another account")
 		return schedule.Status{}, nil
 	}
-	err := installCaptureCommand(false)
-	if err == nil || err.Error() != "capture is not supported on windows yet" {
-		t.Fatal(err)
+	if err := installCaptureCommand(false); err == nil {
+		t.Fatal("an interactive account must be refused")
+	}
+	if err := installCaptureCommand(true); err == nil {
+		t.Fatal("--no-service must be refused on windows")
+	}
+	installed := false
+	captureSystemAccount = func() error { return nil }
+	installCapture = func() (schedule.Status, error) {
+		installed = true
+		return schedule.Status{Installed: true}, nil
+	}
+	if err := installCaptureCommand(false); err != nil || !installed {
+		t.Fatal(err, installed)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".claude")); !os.IsNotExist(err) {
 		t.Fatal("windows wrote a client setting")
 	}
-	if !strings.Contains(captureStatusText(), "capture is not supported on windows yet") {
+	if !strings.Contains(captureStatusText(), "capture service RUNNING") {
 		t.Fatal(captureStatusText())
 	}
 }
@@ -397,8 +521,11 @@ func TestCaptureStatus_ShowsThePinAndAClosedClass(t *testing.T) {
 
 func TestCaptureRunPassesTheWaitProfileToTheProxy(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	previousOS := captureGOOS
+	captureGOOS = "darwin"
 	previousRevoked, previousLoop, previousListen := captureRevoked, captureProfileLoop, captureListen
 	t.Cleanup(func() {
+		captureGOOS = previousOS
 		captureRevoked, captureProfileLoop, captureListen = previousRevoked, previousLoop, previousListen
 	})
 	raw := json.RawMessage(`{"blocked_destinations":["api.moonshot.cn"]}`)

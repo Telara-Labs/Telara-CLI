@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/capture"
 )
 
 // CaptureLabel identifies the local capture proxy service. It runs
@@ -13,18 +15,16 @@ import (
 // client at the proxy, and it does not enroll the device.
 const CaptureLabel = "dev.telara.cli.capture"
 
-// InstallCapture registers the capture service for the current user.
-// Windows is refused and no unit is written.
 func InstallCapture() (Status, error) {
-	if goos == "windows" {
-		return Status{Platform: goos}, fmt.Errorf("capture is not supported on windows yet")
-	}
 	exe, err := os.Executable()
 	if err != nil {
 		return Status{}, fmt.Errorf("resolve telara binary path: %w", err)
 	}
 	if exe, err = filepath.EvalSymlinks(exe); err != nil {
 		return Status{}, fmt.Errorf("resolve telara binary symlink: %w", err)
+	}
+	if goos == "windows" {
+		return installWindowsCapture(exe)
 	}
 	logFile, err := logPath()
 	if err != nil {
@@ -131,7 +131,7 @@ func CaptureUnitPath() (string, error) {
 		}
 		return filepath.Join(dir, CaptureLabel+".service"), nil
 	case "windows":
-		return "", fmt.Errorf("capture is not supported on windows yet")
+		return "", fmt.Errorf("capture on windows is the %s service, not a unit file", capture.CaptureServiceName)
 	default:
 		return "", fmt.Errorf("capture is not supported on %s yet", goos)
 	}
@@ -142,7 +142,7 @@ func CaptureUnitPath() (string, error) {
 func UninstallCapture() error {
 	switch goos {
 	case "windows":
-		return nil
+		return uninstallWindowsCapture()
 	case "darwin":
 		home, err := os.UserHomeDir()
 		if err != nil {

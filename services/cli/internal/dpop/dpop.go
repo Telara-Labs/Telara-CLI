@@ -11,6 +11,7 @@ package dpop
 import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
@@ -22,6 +23,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 )
 
@@ -74,6 +76,18 @@ func (k *Key) Thumbprint() string {
 		return ""
 	}
 	return k.thumbprint
+}
+
+func (k *Key) StorageKey(purpose string) ([]byte, error) {
+	if k == nil || k.private == nil {
+		return nil, errors.New("no DPoP key")
+	}
+	secret, err := k.private.Bytes()
+	if err != nil {
+		return nil, errors.New("DPoP key could not be read for storage")
+	}
+	defer clear(secret)
+	return hkdf.Key(sha256.New, secret, nil, "telara/storage/"+purpose, 32)
 }
 
 // String names the key by its thumbprint, so printing a Key never prints the key.
@@ -191,7 +205,7 @@ func Load(path string) (*Key, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("the DPoP key %s is not a regular file", path)
 	}
-	if info.Mode().Perm()&0o077 != 0 {
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
 		return nil, fmt.Errorf("the DPoP key %s must be readable by its owner only (mode 0600)", path)
 	}
 	raw, err := os.ReadFile(path)

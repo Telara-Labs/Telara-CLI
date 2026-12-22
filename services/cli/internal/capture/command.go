@@ -18,6 +18,7 @@ import (
 
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/auth"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/capture/ca"
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/capture/nftrules"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/capture/tlsterm"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/config"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/discovery"
@@ -28,17 +29,15 @@ import (
 type ProfileUpdate struct {
 	Version string
 	Raw     json.RawMessage
+	Rules   json.RawMessage
 }
 
 // LaptopConfig is the wiring cmd/capture.go hands to the real command. Every
 // field the proxy needs at runtime arrives here. An empty APIURL is refused
-// before anything listens. A nil resolver, store or bypass path is filled
-// with the device defaults. A nil Intercept leaves CONNECT tunnels
-// untouched, and a profile listing intercept hosts then logs that no TLS
-// terminator is configured instead of silently tunnelling members.
 type LaptopConfig struct {
-	APIURL string
-	MCPKey string
+	Transparent bool
+	APIURL      string
+	MCPKey      string
 	// DeviceKey signs caller attestations. Nil leaves calls unattested.
 	DeviceKey       *dpop.Key
 	Resolve         func(string) ([]net.IP, error)
@@ -48,18 +47,18 @@ type LaptopConfig struct {
 	ReportUpload    func([]discovery.DiscoveryReport) error
 	Intercept       *tlsterm.Terminator
 	TrustRoots      func() ([]*x509.Certificate, error)
+	Enroll          func(context.Context) error
 }
 
-// defaultLaptopConfig builds the wiring from the saved CLI configuration and
 // credential store. A missing MCP key is empty, not an error, so the proxy
 // still listens and the gateway answers the missing credential. Any other
 // read failure is returned before the listener opens.
-func defaultLaptopConfig() (LaptopConfig, error) {
+func DefaultLaptopConfig() (LaptopConfig, error) {
 	prefs, err := config.Load()
 	if err != nil {
 		return LaptopConfig{}, err
 	}
-	cfg := LaptopConfig{APIURL: prefs.APIURL, Resolve: defaultResolve, Intercept: deviceTerminator(), TrustRoots: deviceTrustRoots}
+	cfg := LaptopConfig{APIURL: prefs.APIURL, Resolve: defaultResolve}
 	key, err := auth.LoadMCPKey(cfg.APIURL)
 	switch {
 	case err == nil:
@@ -101,17 +100,47 @@ func (c *LaptopConfig) fillDefaults() error {
 		}
 		c.BypassPath = path
 	}
+	if c.Intercept == nil {
+		c.Intercept = deviceTerminator()
+	}
+	if c.TrustRoots == nil {
+		c.TrustRoots = deviceTrustRoots
+	}
+	if c.Enroll == nil && c.InstallationKey != "" {
+		c.Enroll = deviceEnroll(c.APIURL, c.InstallationKey, c.DeviceKey)
+	}
 	return nil
 }
 
 // loadReceiverDeviceKey loads the enrolled device key that signs receiver
 // waits and caller attestations.
 func loadReceiverDeviceKey() (*dpop.Key, error) {
-	home, err := os.UserHomeDir()
+	path, err := deviceKeyPath()
 	if err != nil {
 		return nil, err
 	}
-	return dpop.Load(filepath.Join(home, ".telara", "receiver", "keys", "receiver-dpop-key.pem"))
+	return dpop.Load(path)
+}
+
+func deviceKeyPath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".telara", "receiver", "keys", "receiver-dpop-key.pem"), nil
+}
+
+func sealStoredRecords(statePath, bypassPath string) error {
+	if bypassPath != "" {
+		if _, err := readBypassFile(bypassPath); err != nil {
+			return err
+		}
+	}
+	_, err := ReadRestoreRecord(filepath.Join(filepath.Dir(statePath), "restore.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 // deviceCADir is ~/.telara/capture/ca, where issuing.pem, root.pem and the
@@ -155,12 +184,24 @@ func loadDeviceCA() (ca.Material, *x509.Certificate, crypto.Signer, error) {
 	if err != nil {
 		return ca.Material{}, nil, nil, err
 	}
-	signer, err := ca.FileKeyStore{Path: filepath.Join(dir, "key.pem")}.Signer()
+	signer, err := ca.DeviceKeyStore(filepath.Join(dir, "key.pem")).Signer()
 	if err != nil {
 		return ca.Material{}, nil, nil, err
 	}
 	material := ca.Material{IssuingCertPEM: issuingPEM, RootSerial: serialHex(root.SerialNumber)}
 	return material, root, signer, nil
+}
+
+func devicePolicyRoot() (*x509.Certificate, error) {
+	dir, err := deviceCADir()
+	if err != nil {
+		return nil, err
+	}
+	rootPEM, err := os.ReadFile(filepath.Join(dir, "root.pem"))
+	if err != nil {
+		return nil, err
+	}
+	return parseCertPEM(rootPEM)
 }
 
 func deviceTrustRoots() ([]*x509.Certificate, error) {
@@ -235,7 +276,7 @@ func Run(ctx context.Context) error {
 // RunWithProfiles listens and applies each receiver profile using the
 // device defaults.
 func RunWithProfiles(ctx context.Context, updates <-chan ProfileUpdate) error {
-	cfg, err := defaultLaptopConfig()
+	cfg, err := DefaultLaptopConfig()
 	if err != nil {
 		return err
 	}
@@ -245,7 +286,7 @@ func RunWithProfiles(ctx context.Context, updates <-chan ProfileUpdate) error {
 // peerIdentify is the platform peer identifier both real commands wire into
 // the proxy. Tests replace it because an in-process listener cannot be its
 // own peer.
-var peerIdentify = platformIdentify
+var peerIdentify = identifyForPlatform
 
 // captureLastSeenHeartbeat is how often a running proxy refreshes last_seen.
 // It is a variable so tests can shorten it without a new setting.
@@ -258,6 +299,10 @@ var captureLastSeenHeartbeat = 30 * time.Second
 // while it runs, and written with the stop time on the way out, so a
 // capture_silent alert measures absence from the actual stop.
 func RunWithProfilesConfig(ctx context.Context, updates <-chan ProfileUpdate, cfg LaptopConfig) error {
+	return runHosted(ctx, func(ctx context.Context) error { return runProxy(ctx, updates, cfg) })
+}
+
+func runProxy(ctx context.Context, updates <-chan ProfileUpdate, cfg LaptopConfig) error {
 	if strings.TrimSpace(cfg.APIURL) == "" {
 		return fmt.Errorf("capture API URL is not configured")
 	}
@@ -278,12 +323,16 @@ func RunWithProfilesConfig(ctx context.Context, updates <-chan ProfileUpdate, cf
 	if st.Port <= 0 || st.Port > 65535 {
 		return fmt.Errorf("capture state port %d is not a port", st.Port)
 	}
+	if err := sealStoredRecords(path, cfg.BypassPath); err != nil {
+		return err
+	}
 	ln, err := listenCapture(st.Port)
 	if err != nil {
 		return err
 	}
 	defer ln.Close()
 	started := time.Now().UTC()
+	previous := st.LastSeen
 	st.LastSeen = started
 	st.PID = os.Getpid()
 	if st.StartedAt.IsZero() {
@@ -305,6 +354,8 @@ func RunWithProfilesConfig(ctx context.Context, updates <-chan ProfileUpdate, cf
 		DeviceKey:       cfg.DeviceKey,
 		Profile:         DefaultProfile,
 		ServiceUID:      os.Getuid(),
+		PrivateTunnels:  true,
+		PolicyRoot:      devicePolicyRoot,
 		Identify:        peerIdentify,
 		Resolve:         cfg.Resolve,
 		Observations:    cfg.Observations,
@@ -313,14 +364,45 @@ func RunWithProfilesConfig(ctx context.Context, updates <-chan ProfileUpdate, cf
 		ReportUpload:    cfg.ReportUpload,
 		Intercept:       cfg.Intercept,
 		TrustRoots:      cfg.TrustRoots,
-		Log:             os.Stderr,
+		Log:             RedactingWriter(os.Stderr),
 		StatusPath:      statusPath,
+	}
+	transparentPath, err := TransparentPath()
+	if err != nil {
+		return err
+	}
+	if proxy.LocalTransparent, err = ReadLocalTransparent(transparentPath); err != nil {
+		return fmt.Errorf("capture transparent settings: %w", err)
+	}
+	rulesPath, err := RulesPath()
+	if err != nil {
+		return err
+	}
+	if err := proxy.LoadRules(rulesPath); err != nil {
+		return fmt.Errorf("capture network rules: %w", err)
+	}
+	if !previous.IsZero() && started.Sub(previous) >= CaptureSilentAfter {
+		proxy.noteUncovered(CaseServiceStopped)
 	}
 	if proxy.DeviceKey == nil {
 		fmt.Fprintln(proxy.Log, "capture: no device key available, calls are unattested")
 	}
 	if updates != nil {
-		go applyProfileUpdates(ctx, proxy, updates)
+		go applyProfileUpdates(ctx, proxy, updates, cfg.Enroll)
+	}
+	address, ok := ln.Addr().(*net.TCPAddr)
+	if !ok {
+		return fmt.Errorf("capture listener has no TCP port")
+	}
+	if err := hostServing(address.Port); err != nil {
+		return fmt.Errorf("capture proxy settings: %w", err)
+	}
+	if cfg.Transparent {
+		stop, err := startTransparent(ctx, proxy)
+		if err != nil {
+			return fmt.Errorf("transparent capture: %w", err)
+		}
+		defer stop()
 	}
 	serveErr := proxy.Serve(ctx, ln)
 	if err := recordLastSeenAt(path, time.Now().UTC()); err != nil && serveErr == nil {
@@ -377,15 +459,22 @@ func (c *profileCursor) accept(proxy *Proxy, update ProfileUpdate) bool {
 		writeProfileRefusal(proxy.Log, err)
 		return false
 	}
+	if err := proxy.ApplyRules(update.Rules); err != nil {
+		writeProfileRefusal(proxy.Log, err)
+		return false
+	}
 	if err := proxy.writePinnedVersion(proxy.profile().PinnedVersion); err != nil {
 		writeProfileRefusal(proxy.Log, err)
 	}
-	if hosts := proxy.profile().Intercept; len(hosts) > 0 {
+	if err := proxy.writeTransparent(); err != nil {
+		writeProfileRefusal(proxy.Log, err)
+	}
+	if len(proxy.profile().Intercept) > 0 {
 		if proxy.Intercept == nil {
 			writeProfileRefusal(proxy.Log, fmt.Errorf("capture profile lists intercept hosts but no TLS terminator is configured"))
 		} else if proxy.Intercept.CA != nil {
 			if _, _, _, err := proxy.Intercept.CA(); err != nil {
-				writeProfileRefusal(proxy.Log, fmt.Errorf("capture intercept is not enrolled, hosts stay tunnels: %w", err))
+				writeProfileRefusal(proxy.Log, fmt.Errorf("%s: %w", notEnrolledLine, err))
 			}
 		}
 	}
@@ -396,8 +485,10 @@ func (c *profileCursor) accept(proxy *Proxy, update ProfileUpdate) bool {
 	return true
 }
 
-func applyProfileUpdates(ctx context.Context, proxy *Proxy, updates <-chan ProfileUpdate) {
+func applyProfileUpdates(ctx context.Context, proxy *Proxy, updates <-chan ProfileUpdate, enroll func(context.Context) error) {
 	var cursor profileCursor
+	enrollment := enrollmentSchedule{proxy: proxy, enroll: enroll}
+	defer enrollment.stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -406,7 +497,12 @@ func applyProfileUpdates(ctx context.Context, proxy *Proxy, updates <-chan Profi
 			if !ok {
 				return
 			}
-			cursor.accept(proxy, update)
+			proxy.RefreshPassThrough(ctx)
+			if cursor.accept(proxy, update) {
+				enrollment.run(ctx)
+			}
+		case <-enrollment.due:
+			enrollment.run(ctx)
 		}
 	}
 }
@@ -416,4 +512,42 @@ func writeProfileRefusal(w io.Writer, err error) {
 		return
 	}
 	fmt.Fprintf(w, "%s\n", err.Error())
+}
+
+func startTransparent(ctx context.Context, proxy *Proxy) (func(), error) {
+	listener, err := net.Listen("tcp", ":0")
+	if err != nil {
+		return nil, err
+	}
+	settings := proxy.transparentSettings()
+	rules := nftrules.Config{ServiceUID: os.Getuid(), Port: listener.Addr().(*net.TCPAddr).Port,
+		AllowQUIC: settings.AllowQUIC, InterceptLocalhost: settings.InterceptLocalhost, Enforce: settings.Enforce}
+	queueCtx, stopQueue := context.WithCancel(ctx)
+	if !settings.AllowQUIC {
+		if err := proxy.serveQUICQueue(queueCtx, nftrules.QUICQueue, nftrules.QUICRefused); err != nil {
+			stopQueue()
+			_ = listener.Close()
+			return nil, err
+		}
+	}
+	if err := nftrules.Apply(ctx, rules); err != nil {
+		stopQueue()
+		_ = listener.Close()
+		return nil, err
+	}
+	proxy.noteUncovered(CaseOtherUDP)
+	go func() {
+		if err := proxy.ServeTransparent(ctx, listener, RedirectedDestination); err != nil {
+			proxy.addClassifyError("transparent listener stopped: " + err.Error())
+		}
+	}()
+	return func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := nftrules.Remove(cleanup); err != nil {
+			writeProfileRefusal(proxy.Log, fmt.Errorf("remove transparent rules: %w", err))
+		}
+		stopQueue()
+		_ = listener.Close()
+	}, nil
 }

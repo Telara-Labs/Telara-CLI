@@ -72,13 +72,13 @@ func TestAdmitPeer_ClosesAnotherUser(t *testing.T) {
 	}
 }
 
-func TestAdmitPeer_UnattributableFollowsFailMode(t *testing.T) {
+func TestAdmitPeer_UnattributableAlwaysRefused(t *testing.T) {
 	closeConn, unreported := admitPeer(0, 501, errors.New("lookup"), FailClosed)
 	if !closeConn || unreported {
 		t.Fatalf("closed %v %v", closeConn, unreported)
 	}
 	closeConn, unreported = admitPeer(0, 501, errors.New("lookup"), FailOpen)
-	if closeConn || !unreported {
-		t.Fatalf("open %v %v", closeConn, unreported)
+	if !closeConn || unreported {
+		t.Fatalf("refused %v %v", closeConn, unreported)
 	}
 }

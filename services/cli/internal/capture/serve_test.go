@@ -880,6 +880,10 @@ func TestServe_InterceptedConnectForwardsTheRequestAndDropsTheBody(t *testing.T)
 	const answer = "model-answer"
 	var saw string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == promptPolicyPath {
+			_, _ = io.WriteString(w, `{"apps":[]}`)
+			return
+		}
 		body, _ := io.ReadAll(r.Body)
 		saw = string(body)
 		if r.URL.Path != "/mediated/v1/messages" {
@@ -1793,6 +1797,10 @@ func TestServe_InterceptedUnmodifiedProviderRequestKeepAlive(t *testing.T) {
 	const prompt = "secret-prompt"
 	var paths, apiKeys, versions []string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == promptPolicyPath {
+			_, _ = io.WriteString(w, `{"apps":[]}`)
+			return
+		}
 		body, _ := io.ReadAll(r.Body)
 		if string(body) != prompt {
 			t.Errorf("body %q", body)

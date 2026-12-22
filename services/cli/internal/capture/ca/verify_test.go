@@ -70,7 +70,7 @@ func TestCAVerify_AcceptsAConstrainedIssuingCA(t *testing.T) {
 		t.Fatal(err)
 	}
 	renew := RenewAt(material)
-	if !renew.Equal(now.Add(15 * 24 * time.Hour)) {
+	if !renew.Equal(now.Add(20 * 24 * time.Hour)) {
 		t.Fatalf("renew %s", renew)
 	}
 }

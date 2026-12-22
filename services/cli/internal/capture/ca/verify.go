@@ -43,15 +43,13 @@ func Verify(m Material, root *x509.Certificate, profileIntercept []string, now t
 	return nil
 }
 
-// RenewAt is the halfway point of the issuing certificate's life. The device
-// asks for a replacement then. A certificate that cannot be read has no time.
 func RenewAt(m Material) time.Time {
 	cert, err := parsePEM(m.IssuingCertPEM)
 	if err != nil {
 		return time.Time{}
 	}
 	life := cert.NotAfter.Sub(cert.NotBefore)
-	return cert.NotBefore.Add(life / 2)
+	return cert.NotBefore.Add(life * 2 / 3)
 }
 
 func parsePEM(raw []byte) (*x509.Certificate, error) {
