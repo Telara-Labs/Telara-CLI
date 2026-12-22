@@ -172,3 +172,26 @@ func TestSealUsesConfiguredAPIURL(t *testing.T) {
 		t.Fatalf("handle not saved in client settings: %v", err)
 	}
 }
+
+func TestCaptureSealList_RefusesAResponseWithoutGrants(t *testing.T) {
+	old := sealGrantPost
+	t.Cleanup(func() { sealGrantPost = old })
+	sealGrantPost = func(string, any, any) error { return nil }
+	var out strings.Builder
+	if err := listSealGrants(&out); err == nil || out.Len() != 0 {
+		t.Fatalf("err %v out %q", err, out.String())
+	}
+}
+
+func TestCaptureSealRevoke_RefusesAnEmptyIDWithoutARequest(t *testing.T) {
+	old := sealGrantPost
+	t.Cleanup(func() { sealGrantPost = old })
+	sealGrantPost = func(string, any, any) error {
+		t.Fatal("an empty id must not send a request")
+		return nil
+	}
+	var out strings.Builder
+	if err := revokeSealGrant(&out, "  "); err == nil {
+		t.Fatal("expected a refusal")
+	}
+}

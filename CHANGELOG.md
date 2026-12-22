@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added `telara capture seal list` and `telara capture seal revoke <id>` (TENG-4318).
 - Added `telara handoff request --orchestrate`, which sends one request to Telara and prints the drafted plan, its parts and who each part is suggested for. Nothing starts until a person confirms the plan (TENG-4605).
 - Added `telara skill sync`. It installs the skills assigned to you, updates them, and removes unassigned ones. A skill directory you changed locally is kept (TENG-4493).
 - The handoff runner can start agent programs other than Codex. `telara handoff runner enroll <program> <absolute path>` allows one installed program, and `telara handoff runner login <program>` signs it in with its own isolated home (TENG-4610).
