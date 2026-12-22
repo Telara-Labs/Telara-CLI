@@ -59,6 +59,47 @@ func TestDraftNeverMatches(t *testing.T) {
 	}
 }
 
+func TestSharedEvaluatorContract(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status Status
+		action Action
+		input  Input
+		want   Result
+	}{
+		{"block", Active, Block, Input{Host: "example.test"}, Result{Matched: true, RuleID: "example", Action: Block}},
+		{"tunnel", Active, Tunnel, Input{Host: "example.test"}, Result{Matched: true, RuleID: "example", Action: Tunnel}},
+		{"unknown host blocks", Active, Block, Input{Unknown: []string{"host"}}, Result{Matched: true, RuleID: "example", Action: Block}},
+		{"unknown host does not tunnel", Active, Tunnel, Input{Unknown: []string{"host"}}, Result{}},
+		{"draft does not match", Draft, Block, Input{Host: "example.test"}, Result{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			set, err := Compile([]Rule{{ID: "example", Status: tc.status, Stage: Hello, Expression: `host == "example.test"`, Action: tc.action}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := set.Evaluate(Hello, tc.input)
+			if err != nil || got != tc.want {
+				t.Fatalf("Evaluate = (%+v, %v), want (%+v, nil)", got, err, tc.want)
+			}
+		})
+	}
+
+	t.Run("accept 500 and refuse 501 rules", func(t *testing.T) {
+		rules := make([]Rule, 501)
+		for i := range rules {
+			rules[i] = Rule{ID: fmt.Sprintf("rule-%d", i), Status: Active, Priority: i, Stage: Connect, Expression: "true", Action: Block}
+		}
+		if set, err := Compile(rules[:500]); err != nil || set == nil {
+			t.Fatalf("500 rules were not accepted: %v", err)
+		}
+		set, err := Compile(rules)
+		if set != nil || err == nil || err.Error() != "network rules: 501 exceeds maximum 500" {
+			t.Fatalf("Compile(501 rules) = (%v, %v), want a complete refusal", set, err)
+		}
+	})
+}
+
 func TestIncompleteChainMatchesBlockRule(t *testing.T) {
 	set, err := Compile([]Rule{{ID: "b", Status: Active, Priority: 1, Stage: Connect, Action: Block, Expression: `process == "claude"`}})
 	if err != nil {
