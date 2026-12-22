@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added `telara handoff request`, which asks Telara to suggest who should take a piece of work. It sends the task and your question to your organization's handoff policy, and a person still accepts the suggestion before anything is handed over (TENG-4605).
 - Added `telara capture` (`install`, `run`, `status`, `uninstall`, `seal`), an opt-in local proxy that points this device's model clients at Telara, and `telara mcp session`, which exchanges a CI or workload identity token for a short-lived MCP session (TENG-1492, TENG-4313). `capture status` names what is not covered.
 - Fixed `telara capture run` leaving its upstream API URL, DNS resolver, observation store and TLS terminator unset, so the installed proxy could not forward or observe anything. The command now wires the configured API URL and stored MCP key, resolves CONNECT names once, opens the observation store and bypass queue, and loads an enrolled device CA for interception. Unmodified provider requests to `/v1/messages` and `/v1/chat/completions` are rewritten to the mediated paths with provider headers preserved, intercepted HTTP/2 and keep-alive connections have a real request lifecycle, blocked hosts are observed with the calling process, Linux peers are identified from `/proc` instead of macOS codesign, and `last_seen` is written only after a successful bind and refreshed while running (TENG-1492).
 - The poll guard module (`services/cli/pollguardcheck`) now pins telara-utilities 16370ed3f22b (TENG-4222). The CLI binary is unchanged.
