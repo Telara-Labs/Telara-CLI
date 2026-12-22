@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+
+key="/Library/Application Support/Telara/enrollment.key"
+if [ -f "$key" ]; then
+	chmod 644 "$key"
+fi
+
+failed=""
+for user in $(who | awk '$2 == "console" { print $1 }' | sort -u); do
+	uid=$(id -u "$user")
+	for agent in dev.telara.cli.scan dev.telara.cli.receiver; do
+		launchctl bootout "gui/$uid/$agent" 2>/dev/null || true
+		launchctl bootstrap "gui/$uid" "/Library/LaunchAgents/$agent.plist" || failed="$failed $user:$agent"
+	done
+done
+
+if [ -n "$failed" ]; then
+	echo "Installed, but these did not start and will start at the next sign-in:$failed" >&2
+fi
+exit 0

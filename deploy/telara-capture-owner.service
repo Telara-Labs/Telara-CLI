@@ -1,0 +1,19 @@
+[Unit]
+Description=Telara capture owner evidence helper
+Requires=telara-capture-owner.socket
+After=telara-capture-owner.socket
+
+[Service]
+ExecStart=/usr/local/libexec/telara-capture-owner capture owner-helper
+User=root
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SYS_PTRACE CAP_NET_ADMIN
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+LockPersonality=yes
+RestrictSUIDSGID=yes
+KillMode=control-group
+TasksMax=1024
+Restart=on-failure

@@ -32,6 +32,9 @@ jobs:
       - name: Test
         run: cd services/cli && go test ./... -v -timeout 60s
 
+      - name: Vet for Windows
+        run: cd services/cli && GOOS=windows go vet ./...
+
       - name: Set up Node for release artifact gate
         uses: actions/setup-node@v6
         with:
@@ -40,6 +43,56 @@ jobs:
 
       - name: Check release artifact gate
         run: node --test .github/scripts/check-cli-release.test.cjs
+
+  windows-capture:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.27.4"
+          cache-dependency-path: services/cli/go.sum
+
+      - name: Test capture on Windows
+        run: cd services/cli && go test ./internal/capture/... ./internal/schedule/... -count=1
+
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet tool install --global wix --version 5.0.2
+          Push-Location services/cli
+          go build -o ../../deploy/windows/telara.exe .
+          Pop-Location
+          Push-Location deploy/windows
+          wix build telara.wxs -arch x64 -d Version=0.0.1 -d Binary=telara.exe -o telara.msi
+          Pop-Location
+
+      - name: Install, send one request, uninstall
+        shell: pwsh
+        env:
+          ENROLL_TOKEN: ${{ secrets.CAPTURE_ENROLL_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msi = (Resolve-Path deploy/windows/telara.msi).Path
+          $arguments = @('/i', $msi, '/qn')
+          if ($env:ENROLL_TOKEN) { $arguments += "ENROLL_TOKEN=$env:ENROLL_TOKEN" }
+          $install = Start-Process msiexec.exe -ArgumentList $arguments -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "install failed: $($install.ExitCode)" }
+          if ($env:ENROLL_TOKEN) {
+              if ((Get-Service TelaraCapture).Status -ne 'Running') { throw 'the capture service is not running' }
+              $proxy = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment').HTTPS_PROXY
+              if (-not $proxy) { throw 'the proxy environment is not set' }
+              curl.exe --silent --show-error --proxy $proxy --ssl-no-revoke https://api.anthropic.com/v1/models -o NUL -w '%{http_code}'
+              if ($LASTEXITCODE -ne 0) { Get-Content "$env:ProgramData\Telara\capture.log"; throw 'the request through capture failed' }
+          } else {
+              Write-Output '::warning::CAPTURE_ENROLL_TOKEN is not set; enrollment and the request through capture did not run'
+          }
+          $remove = Start-Process msiexec.exe -ArgumentList @('/x', $msi, '/qn') -Wait -PassThru
+          if ($remove.ExitCode -ne 0) { throw "uninstall failed: $($remove.ExitCode)" }
 
   release:
     runs-on: ubuntu-latest
@@ -117,3 +170,212 @@ jobs:
           npm --version
           npm version ${{ github.ref_name }} --no-git-tag-version --allow-same-version
           npm publish --access public
+
+  linux-package:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.27.4"
+          cache-dependency-path: services/cli/go.sum
+
+      - name: Package tests
+        run: cd deploy && go test ./... -v
+
+      - name: Build packages
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          version: "~> v2"
+          args: release --snapshot --clean --skip=publish,sign,docker
+
+      - name: Install the deb, check the units, remove it
+        run: |
+          sudo dpkg -i dist/telara_*_linux_amd64.deb
+          for unit in scan.timer scan.path receiver.service receiver.path; do
+            systemctl --global is-enabled "dev.telara.cli.${unit}"
+          done
+          sudo dpkg -r telara
+
+  macos-package-test:
+    runs-on: macos-latest
+    needs: test
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.27.4"
+          cache-dependency-path: services/cli/go.sum
+
+      - name: Package tests
+        run: cd deploy && go test ./... -v
+
+      - name: Install, check an unenrolled scan refuses, uninstall
+        run: |
+          (cd services/cli && go build -o "${RUNNER_TEMP}/telara" ./cmd/server)
+          sh deploy/macos/build-pkg.sh "${RUNNER_TEMP}/telara" 0.0.1 "${RUNNER_TEMP}/telara.pkg"
+          sudo installer -pkg "${RUNNER_TEMP}/telara.pkg" -target /
+          if /usr/local/bin/telara scan --quiet 2> "${RUNNER_TEMP}/scan.err"; then
+            echo "A scan with no credential must fail" >&2
+            exit 1
+          fi
+          grep -q "not enrolled" "${RUNNER_TEMP}/scan.err"
+          sudo sh /usr/local/share/telara/uninstall.sh
+          test ! -e /usr/local/bin/telara
+
+  windows-installer-test:
+    runs-on: windows-latest
+    needs: test
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.27.4"
+          cache-dependency-path: services/cli/go.sum
+
+      - name: Set up WiX
+        run: dotnet tool install --global wix --version 5.0.2
+
+      - name: Build, install, scan, uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Push-Location services/cli
+          go build -o "$env:RUNNER_TEMP\telara.exe" ./cmd/server
+          if ($LASTEXITCODE -ne 0) { throw "build failed" }
+          Pop-Location
+          Push-Location deploy/windows
+          wix build telara.wxs -arch x64 -d Version=0.0.1 -d Binary="$env:RUNNER_TEMP\telara.exe" -o "$env:RUNNER_TEMP\telara.msi"
+          if ($LASTEXITCODE -ne 0) { throw "wix failed" }
+          Pop-Location
+          $install = Start-Process msiexec -ArgumentList '/i', "$env:RUNNER_TEMP\telara.msi", '/qn', '/l*v', "$env:RUNNER_TEMP\install.log" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\install.log" -Tail 80; throw "install failed" }
+          Get-ScheduledTask -TaskName TelaraScan, TelaraReceiver | Out-Null
+          & "$env:ProgramFiles\Telara\telara.exe" scan --dry-run | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "scan failed" }
+          $remove = Start-Process msiexec -ArgumentList '/x', "$env:RUNNER_TEMP\telara.msi", '/qn' -Wait -PassThru
+          if ($remove.ExitCode -ne 0) { throw "uninstall failed" }
+          if (Get-ScheduledTask -TaskName TelaraScan -ErrorAction SilentlyContinue) { throw "a task was left behind" }
+
+  macos-package:
+    runs-on: macos-latest
+    needs: [test, macos-package-test, release]
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.test.result == 'success' && needs.macos-package-test.result == 'success' }}
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Import the Developer ID certificates and notary key
+        env:
+          APPLICATION_P12: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_P12 }}
+          INSTALLER_P12: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER_P12 }}
+          P12_PASSWORD: ${{ secrets.APPLE_P12_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          for value in "$APPLICATION_P12" "$INSTALLER_P12" "$P12_PASSWORD" "$NOTARY_KEY"; do
+            test -n "$value" || { echo "An Apple signing secret is missing" >&2; exit 1; }
+          done
+          keychain="${RUNNER_TEMP}/signing.keychain-db"
+          password="$(uuidgen)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          for name in APPLICATION INSTALLER; do
+            var="${name}_P12"
+            printf '%s' "${!var}" | base64 -d > "${RUNNER_TEMP}/${name}.p12"
+            security import "${RUNNER_TEMP}/${name}.p12" -k "$keychain" -P "$P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productbuild
+            rm "${RUNNER_TEMP}/${name}.p12"
+          done
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          printf '%s' "$NOTARY_KEY" | base64 -d > "${RUNNER_TEMP}/notary.p8"
+
+      - name: Build, sign, notarize and upload the package
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          work="${RUNNER_TEMP}/pkg"
+          mkdir -p "$work/amd64" "$work/arm64"
+          gh release download "$GITHUB_REF_NAME" --dir "$work" \
+            --pattern "telara_${version}_darwin_*.tar.gz" --pattern telara_checksums.txt
+          (cd "$work" && grep "_darwin_.*\.tar\.gz$" telara_checksums.txt | shasum -a 256 -c -)
+          for arch in amd64 arm64; do
+            tar -xzf "$work/telara_${version}_darwin_${arch}.tar.gz" -C "$work/$arch" telara
+          done
+          lipo -create "$work/amd64/telara" "$work/arm64/telara" -output "$work/telara"
+
+          identity() {
+            found="$(security find-identity -v | grep -o "\"$1: [^\"]*\"" | sort -u | tr -d '"')"
+            test -n "$found" && test "$(printf '%s\n' "$found" | wc -l)" -eq 1 || { echo "Expected one $1 identity" >&2; return 1; }
+            printf '%s' "$found"
+          }
+          application="$(identity 'Developer ID Application')"
+          installer="$(identity 'Developer ID Installer')"
+          codesign --force --options runtime --timestamp --sign "$application" "$work/telara"
+          pkg="$work/telara_${version}_darwin_universal.pkg"
+          sh deploy/macos/build-pkg.sh "$work/telara" "$version" "$pkg" "$installer"
+          xcrun notarytool submit "$pkg" --key "${RUNNER_TEMP}/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" --wait --output-format json > "$work/notary.json"
+          cat "$work/notary.json"
+          test "$(jq -r .status "$work/notary.json")" = "Accepted"
+          xcrun stapler staple "$pkg"
+          spctl --assess --type install -vv "$pkg"
+          gh release upload "$GITHUB_REF_NAME" "$pkg"
+
+  windows-installer:
+    runs-on: windows-latest
+    needs: [test, windows-installer-test, release]
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.test.result == 'success' && needs.windows-installer-test.result == 'success' }}
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up WiX
+        run: dotnet tool install --global wix --version 5.0.2
+
+      - name: Build and upload the installers
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tag = $env:GITHUB_REF_NAME
+          $version = $tag.TrimStart('v')
+          $work = Join-Path $env:RUNNER_TEMP 'msi'
+          New-Item -ItemType Directory -Path $work | Out-Null
+          gh release download $tag --dir $work --pattern "telara_${version}_windows_*.zip" --pattern telara_checksums.txt
+          $sums = Get-Content (Join-Path $work 'telara_checksums.txt')
+          foreach ($pair in @(@('amd64', 'x64'), @('arm64', 'arm64'))) {
+            $name = "telara_${version}_windows_$($pair[0]).zip"
+            $expected = @($sums | Where-Object { $_.EndsWith("  $name") })
+            if ($expected.Count -ne 1) { throw "no single checksum for $name" }
+            $actual = (Get-FileHash (Join-Path $work $name) -Algorithm SHA256).Hash
+            if ($expected[0].Split(' ')[0] -ne $actual.ToLower()) { throw "checksum mismatch for $name" }
+            Expand-Archive (Join-Path $work $name) -DestinationPath (Join-Path $work $pair[0])
+            $msi = Join-Path $work "telara_${version}_windows_$($pair[0]).msi"
+            Push-Location deploy/windows
+            wix build telara.wxs -arch $pair[1] -d Version=$version -d Binary="$(Join-Path $work "$($pair[0])/telara.exe")" -o $msi
+            Pop-Location
+            gh release upload $tag $msi
+          }

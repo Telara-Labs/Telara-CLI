@@ -1,0 +1,10 @@
+# A daily calendar job: the scan is the work itself (allowed polling case (e)).
+[Unit]
+Description=Telara estate scan, after sign-in and daily
+
+[Timer]
+OnStartupSec=1min
+OnUnitActiveSec=24h
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,7 @@
+[Unit]
+Description=Telara estate scan
+Documentation=https://telara.dev
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/telara scan --quiet

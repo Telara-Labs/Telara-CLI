@@ -33,6 +33,34 @@ archives:
           - zip
     name_template: "telara_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
 
+nfpms:
+  - id: linux-packages
+    package_name: telara
+    vendor: Telara
+    homepage: https://telara.dev
+    maintainer: Telara <support@telara.dev>
+    description: Telara CLI with the device scan and removal receiver
+    license: MIT
+    formats:
+      - deb
+      - rpm
+    bindir: /usr/bin
+    file_name_template: "telara_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    contents:
+      - src: deploy/linux/dev.telara.cli.scan.service
+        dst: /usr/lib/systemd/user/dev.telara.cli.scan.service
+      - src: deploy/linux/dev.telara.cli.scan.timer
+        dst: /usr/lib/systemd/user/dev.telara.cli.scan.timer
+      - src: deploy/linux/dev.telara.cli.scan.path
+        dst: /usr/lib/systemd/user/dev.telara.cli.scan.path
+      - src: deploy/linux/dev.telara.cli.receiver.service
+        dst: /usr/lib/systemd/user/dev.telara.cli.receiver.service
+      - src: deploy/linux/dev.telara.cli.receiver.path
+        dst: /usr/lib/systemd/user/dev.telara.cli.receiver.path
+    scripts:
+      postinstall: deploy/linux/postinstall.sh
+      preremove: deploy/linux/preremove.sh
+
 checksum:
   name_template: "telara_checksums.txt"
 
@@ -48,10 +76,30 @@ signs:
       - "${signature}"
       - "--detach-sign"
       - "${artifact}"
+  - id: linux-packages
+    artifacts: package
+    args:
+      - "--batch"
+      - "-u"
+      - "{{ .Env.GPG_FINGERPRINT }}"
+      - "--output"
+      - "${signature}"
+      - "--detach-sign"
+      - "${artifact}"
 
-# TODO: Apple notarization — requires Apple Developer certificate setup in CI.
 # TODO: Winget manifest submission to microsoft/winget-pkgs.
 # TODO: Scoop bucket autoupdate configuration.
+
+dockers_v2:
+  - id: telara-capture
+    dockerfile: deploy/Dockerfile.capture
+    images:
+      - ghcr.io/telara-labs/telara-capture
+    tags:
+      - "{{ .Version }}"
+    platforms:
+      - linux/amd64
+      - linux/arm64
 
 release:
   github:

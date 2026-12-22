@@ -1,0 +1,8 @@
+[Unit]
+Description=Scan when device management writes the Telara enrollment key
+
+[Path]
+PathChanged=/etc/telara/enrollment.key
+
+[Install]
+WantedBy=paths.target

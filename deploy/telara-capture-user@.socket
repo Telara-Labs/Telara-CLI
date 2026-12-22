@@ -1,0 +1,14 @@
+[Unit]
+Description=Telara protected capture channel for user %i
+
+[Socket]
+ListenStream=/run/telara-capture-user-%i.sock
+SocketUser=root
+SocketGroup=root
+SocketMode=0600
+Accept=no
+Service=telara-capture-user@%i.service
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

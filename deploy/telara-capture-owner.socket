@@ -1,0 +1,10 @@
+[Unit]
+Description=Telara capture owner evidence socket
+
+[Socket]
+ListenStream=/run/telara-capture-owner.sock
+SocketMode=0666
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

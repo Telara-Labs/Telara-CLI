@@ -1,0 +1,8 @@
+[Unit]
+Description=Start the Telara receiver when device management writes the enrollment key
+
+[Path]
+PathChanged=/etc/telara/enrollment.key
+
+[Install]
+WantedBy=paths.target

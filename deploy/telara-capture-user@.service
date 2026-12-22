@@ -1,0 +1,24 @@
+[Unit]
+Description=Telara protected capture service for user %i
+After=network-online.target
+Requires=telara-capture-user@%i.socket
+After=telara-capture-user@%i.socket
+
+[Service]
+Type=simple
+User=%i
+ExecStart=/usr/local/libexec/telara-capture-owner capture run
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+Delegate=no
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+UMask=0077
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

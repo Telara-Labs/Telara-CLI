@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+    <title>Telara</title>
+    <options customize="never" require-scripts="false" hostArchitectures="arm64,x86_64"/>
+    <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
+    <choices-outline>
+        <line choice="telara"/>
+    </choices-outline>
+    <choice id="telara" title="Telara">
+        <pkg-ref id="dev.telara.cli"/>
+    </choice>
+    <pkg-ref id="dev.telara.cli">component.pkg</pkg-ref>
+</installer-gui-script>

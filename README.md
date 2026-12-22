@@ -88,6 +88,15 @@ Resolution order: **Project > Global > Managed**
 
 ## Commands
 
+### Workflows as YAML
+
+```bash
+telara workflow export <name> > workflow.yaml
+telara workflow import workflow.yaml
+```
+
+Import matches by name. It creates the workflow if none has that name, does nothing if the spec is unchanged, and otherwise publishes and activates a new version. A file with an unknown field, or with metadata that differs from the existing workflow, is refused. IDs of credentials, policies and MCP configurations belong to one workspace, so replace them before importing into another.
+
 ### Authentication
 
 | Command | Description |
@@ -181,3 +190,7 @@ go test ./... -v -timeout 60s
 ## License
 
 MIT
+
+## Capture beside other network clients
+
+`telara capture status` lists the VPN and gateway clients it finds (Tailscale, Cloudflare WARP, Zscaler, Netskope, GlobalProtect and Cisco Secure Client) and the traffic each one keeps from capture. When one of them takes traffic away before capture sees it, status reports `not enforced`. mDNS and AirDrop are not captured.
