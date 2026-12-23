@@ -198,6 +198,7 @@ func scanCatalogSource(src catalogFileSource) ConfigScanResult {
 			if res.Kind == "mcp_server_deployment" {
 				for _, rec := range records {
 					if rec.Server != nil {
+						rec.Server.configPath = path
 						srv := *rec.Server
 						srv.sourceLocationKey = location
 						result.Servers = append(result.Servers, srv)

@@ -54,6 +54,7 @@ type DiscoveredServer struct {
 	// sourceLocationKey distinguishes another configuration in the same scope
 	// without putting a device path into the report.
 	sourceLocationKey string
+	configPath        string
 }
 
 // ConfigScanResult describes scanning one client family and scope pair.

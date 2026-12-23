@@ -150,6 +150,8 @@ type ResourceAssertion struct {
 	// ObservedProtocol is tls, http, ssh, or unknown. It is a name, not bytes.
 	ObservedProtocol string `json:"observedProtocol,omitempty"`
 	ProcessSigner    string `json:"processSigner,omitempty"`
+	LocalGuard       string `json:"localGuard,omitempty"`
+	LocalGuardReason string `json:"localGuardReason,omitempty"`
 }
 
 // DiscoveryReport is the unit the collector submits. It is idempotent on
@@ -211,6 +213,60 @@ func wireCollectionStatus(s ScanStatus) string {
 // cannot re-derive this rule slightly differently somewhere else.
 func AuthorizesTombstone(s ScanStatus) bool {
 	return wireCollectionStatus(s) == WireCollectionComplete
+}
+
+const (
+	LocalGuarded   = "guarded"
+	LocalUnguarded = "unguarded"
+)
+
+type GuardState struct {
+	Path, Server, Reason string
+	Guarded              bool
+}
+
+func ApplyGuardStates(report *DiscoveryReport, results []ConfigScanResult, states []GuardState) {
+	if report == nil {
+		return
+	}
+	known := make(map[[2]string]GuardState, len(states))
+	conflicting := map[[2]string]bool{}
+	for _, s := range states {
+		key := [2]string{s.Path, s.Server}
+		if previous, ok := known[key]; ok && (previous.Guarded != s.Guarded || previous.Reason != s.Reason) {
+			conflicting[key] = true
+		}
+		if s.Server != "" {
+			known[key] = s
+		}
+	}
+	for key := range conflicting {
+		delete(known, key)
+	}
+	byAssertion := map[string]GuardState{}
+	for _, result := range results {
+		scopeKey := sourceScopeKey(result.ClientFamily, result.Scope)
+		for _, server := range result.Servers {
+			if state, ok := known[[2]string{server.configPath, server.ServerName}]; ok {
+				byAssertion[serverAssertionID(scopeKey, server)] = state
+			}
+		}
+	}
+	for i := range report.ResourceAssertions {
+		a := &report.ResourceAssertions[i]
+		state, ok := byAssertion[a.SourceAssertionID]
+		if !ok || a.ResourceKind != ResourceKindMCPClientConfiguration || a.ControlState == WireControlDiscoveredManaged {
+			continue
+		}
+		if state.Guarded {
+			a.LocalGuard = LocalGuarded
+			continue
+		}
+		a.LocalGuard, a.LocalGuardReason = LocalUnguarded, state.Reason
+		if a.LocalGuardReason == "" {
+			a.LocalGuardReason = "guard not installed"
+		}
+	}
 }
 
 // sourceScopeKey builds the stable scope key for a client/scope pair.

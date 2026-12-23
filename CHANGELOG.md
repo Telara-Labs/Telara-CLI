@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The scan report says whether the local guard covers each MCP server, with the reason when it does not.
+
 - A network rule that forwards to a connector now reaches it over an authenticated TLS tunnel with your sign-in token, and is refused, never sent directly, when the connector is unknown, ambiguous or unreachable. Network rules that expired while offline keep their blocks and `telara capture status` says they are stale. (TENG-4306)
 - `telara scan` now reads the MCP servers of Claude Desktop, the VS Code user configuration and profiles, Zed and OpenCode, and OpenCode skills. Configuration files with comments or trailing commas are read instead of reported as unreadable (TENG-4306).
 - The local MCP guard wraps OpenCode command lists, and remote servers and entries it cannot start are listed as not checked on this device instead of being left out (TENG-4306).

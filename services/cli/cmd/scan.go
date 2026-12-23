@@ -179,6 +179,12 @@ func runScan(cmd *cobra.Command, args []string) error {
 	// is on host, not on the server's display name.
 	discovery.ApplyManagedEndpoints(&report, []string{endpoint})
 
+	localServers, localServersErr := localServerStates()
+	if localServersErr != nil {
+		fmt.Fprintf(os.Stderr, "WARNING: local MCP servers could not all be checked for the guard: %v\n", localServersErr)
+	}
+	discovery.ApplyGuardStates(&report, results, guardReportStates(localServers))
+
 	// Where OAuth clients' credentials sit on this machine, present or taken
 	// out by a credential strip (TENG-3921). Key names only, never a value.
 	if home, err := os.UserHomeDir(); err == nil {
@@ -235,11 +241,6 @@ func runScan(cmd *cobra.Command, args []string) error {
 		board.stop(true)
 	} else if !asJSON {
 		spinner.Success("Discovery report submitted")
-	}
-
-	localServers, localServersErr := localServerStates()
-	if localServersErr != nil {
-		fmt.Fprintf(os.Stderr, "WARNING: local MCP servers could not all be checked for the guard: %v\n", localServersErr)
 	}
 
 	if asJSON {

@@ -85,6 +85,7 @@ func scanClaudeProjects() ConfigScanResult {
 			}
 			server := discoverServer(name, entry)
 			server.sourceLocationKey = location
+			server.configPath = path
 			server.ManagedDenied = policy.Denies(server.ServerName, server.rawURL, server.rawCommand, server.rawArgs)
 			id := serverAssertionID(sourceScopeKey(ClientClaudeCode, ScopeClaudeProjects), server)
 			if ids[id] {

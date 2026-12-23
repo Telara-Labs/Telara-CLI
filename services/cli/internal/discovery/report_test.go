@@ -674,3 +674,26 @@ func TestApplyManagedEndpointsClassifiesByHostNotName(t *testing.T) {
 		t.Errorf("stdio server can never be gateway-managed, got %q", s)
 	}
 }
+
+func TestApplyGuardStatesLeavesUnknownWhenNotProven(t *testing.T) {
+	results := []ConfigScanResult{{ClientFamily: "cursor", Scope: "global", Status: ScanOK, Servers: []DiscoveredServer{
+		{ServerName: "a", configPath: "/h/mcp.json"}, {ServerName: "b", configPath: "/h/mcp.json"}, {ServerName: "c", configPath: "/h/mcp.json"}, {ServerName: "d", configPath: "/h/mcp.json"},
+	}}}
+	report := BuildReport(CollectorIdentity{}, "s", time.Unix(0, 0), time.Unix(0, 0), results)
+	ApplyGuardStates(&report, results, []GuardState{
+		{Path: "/h/mcp.json", Server: "a", Guarded: true},
+		{Path: "/h/mcp.json", Server: "b", Reason: "args is not a list"},
+		{Path: "/h/mcp.json", Server: "d", Guarded: true},
+		{Path: "/h/mcp.json", Server: "d", Reason: "args is not a list"},
+	})
+	got := map[string][2]string{}
+	for _, a := range report.ResourceAssertions {
+		got[a.ServerName] = [2]string{a.LocalGuard, a.LocalGuardReason}
+	}
+	want := map[string][2]string{"a": {LocalGuarded, ""}, "b": {LocalUnguarded, "args is not a list"}, "c": {}, "d": {}}
+	for name, state := range want {
+		if got[name] != state {
+			t.Errorf("%s: %v, want %v", name, got[name], state)
+		}
+	}
+}

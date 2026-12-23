@@ -115,6 +115,14 @@ func localServerStates() ([]mcpguard.ServerState, error) {
 	return mcpguard.Status(home, cwd)
 }
 
+func guardReportStates(states []mcpguard.ServerState) []discovery.GuardState {
+	out := make([]discovery.GuardState, 0, len(states))
+	for _, s := range states {
+		out = append(out, discovery.GuardState{Path: s.Path, Server: s.Server, Guarded: s.Guarded, Reason: s.Reason})
+	}
+	return out
+}
+
 func printGuardStates(out io.Writer, states []mcpguard.ServerState) {
 	telara := discovery.NormalizeEndpointHost(config.ScanSubmitEndpoint())
 	for _, s := range states {
