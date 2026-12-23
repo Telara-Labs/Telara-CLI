@@ -153,11 +153,45 @@ func DeviceTransparentPath(goos string) string {
 }
 
 func ReadDeviceTransparent() (*TransparentSettings, error) {
+	if runtime.GOOS == "windows" {
+		return readRegistryTransparent()
+	}
 	path := DeviceTransparentPath(runtime.GOOS)
 	if path == "" {
 		return nil, nil
 	}
 	return readDeviceTransparent(path, deviceFileTrusted, plistToJSON)
+}
+
+const DeviceTransparentRegistryKey = `SOFTWARE\Policies\Telara\Capture`
+
+func transparentFromPolicyValues(values map[string]any) (*TransparentSettings, error) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	var s TransparentSettings
+	for name, value := range values {
+		flag := map[string]**bool{"enforce": &s.Enforce, "allow_quic": &s.AllowQUIC, "intercept_localhost": &s.InterceptLocalhost}[name]
+		text := map[string]*string{"fail": &s.Fail, "synthetic_ipv4_cidr": &s.SyntheticIPv4CIDR, "synthetic_ipv6_cidr": &s.SyntheticIPv6CIDR, "runtime_ca_env": &s.RuntimeCAEnv}[name]
+		switch {
+		case flag != nil:
+			number, ok := value.(uint64)
+			if !ok || number > 1 {
+				return nil, fmt.Errorf("managed device policy %s must be a number 0 or 1", name)
+			}
+			on := number == 1
+			*flag = &on
+		case text != nil:
+			word, ok := value.(string)
+			if !ok {
+				return nil, fmt.Errorf("managed device policy %s must be a string", name)
+			}
+			*text = word
+		default:
+			return nil, fmt.Errorf("managed device policy has a value that is not documented: %s", name)
+		}
+	}
+	return &s, s.Validate(nil)
 }
 
 func deviceFileTrusted(info os.FileInfo) error {

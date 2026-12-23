@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Windows reads managed capture settings from `HKLM\SOFTWARE\Policies\Telara\Capture`.
+
 - Transparent capture settings can be set by your device management tool. On macOS deliver a configuration profile for the `dev.telara.capture` domain, on Linux write `/etc/telara/managed-transparent.json` owned by root. These values win over the organization profile and over `telara capture transparent`, unknown keys are refused, and a file another user can write is refused (TENG-4306).
 - `telara mcp session` can take its workload token from the Google metadata server (`--gcp-metadata`) or an Azure managed identity (`--azure-identity`), so no token file or long-lived key is needed there (TENG-4306).
 - The scan report says whether the local guard covers each MCP server, with the reason when it does not.

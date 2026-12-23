@@ -75,3 +75,17 @@ func TestManagedDeviceSettingsOverrideAndRefuse(t *testing.T) {
 		t.Fatalf("absent file: %v %v", missing, err)
 	}
 }
+
+func TestWindowsPolicyValuesMapAndRefuse(t *testing.T) {
+	got, err := transparentFromPolicyValues(map[string]any{"enforce": uint64(1), "fail": "open"})
+	if err != nil || got.Enforce == nil || !*got.Enforce || got.Fail != "open" {
+		t.Fatalf("got %+v err %v", got, err)
+	}
+	for name, values := range map[string]map[string]any{
+		"unknown": {"other": "x"}, "type": {"enforce": "yes"}, "range": {"enforce": uint64(2)}, "word": {"fail": "maybe"},
+	} {
+		if _, err := transparentFromPolicyValues(values); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+}

@@ -14,3 +14,5 @@ func fileOwnerUID(info os.FileInfo) (uint32, bool) {
 	}
 	return stat.Uid, true
 }
+
+func readRegistryTransparent() (*TransparentSettings, error) { return nil, nil }
