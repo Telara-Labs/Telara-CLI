@@ -2,11 +2,14 @@ package cmd
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -58,7 +61,7 @@ var skillShareCmd = &cobra.Command{
 }
 
 var skillInstallCmd = &cobra.Command{
-	Use:   "install <skill-name|skill-id|publisher/name[@version]>",
+	Use:   "install <skill-name|skill-id|publisher/name[@version]>, or --bundle <bundle-name|bundle-id>",
 	Short: "Install a shared skill or a TAP primitive onto this machine",
 	Long: `Download an approved shared skill and write it where your agent will load it.
 
@@ -183,6 +186,7 @@ func init() {
 	skillInstallCmd.Flags().String("scope", "global", "Where to install: global | project")
 	skillInstallCmd.Flags().Bool("force", false, "Overwrite a locally modified SKILL.md")
 	skillInstallCmd.Flags().Bool("dry-run", false, "Fetch and verify, but write nothing")
+	skillInstallCmd.Flags().Bool("bundle", false, "Install every skill in a released bundle")
 
 	skillRequestCmd.Flags().String("reason", "", "Why you need it — an admin deciding on a bare name has nothing to decide with")
 	skillRequestCmd.Flags().String("hash", "", "Ask for an exact version (the REMOVED.md note beside a quarantined copy names it)")
@@ -505,6 +509,16 @@ func runSkillInstall(cmd *cobra.Command, args []string) error {
 
 	ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
 	defer cancel()
+	if bundle, _ := cmd.Flags().GetBool("bundle"); bundle {
+		targets, err := installTargets(clientName, scope)
+		if err != nil {
+			return err
+		}
+		if len(targets) == 0 {
+			return fmt.Errorf("no agent client with a skills directory was detected")
+		}
+		return installBundle(ctx, api.NewClient(endpoint, token), ref, targets, force, dryRun)
+	}
 	// publisher/name[@version] is a TAP primitive (TENG-2962). A skill name
 	// can never contain "/": WriteSkill refuses path-shaped names.
 	if strings.Contains(ref, "/") {
@@ -597,6 +611,180 @@ func installSharedSkill(ctx context.Context, registry deniedLister, detail *api.
 			verb = "Updated"
 		}
 		fmt.Printf("\n%s %s -> %s\n", verb, t.client, res.Path)
+	}
+	return nil
+}
+
+var bundleIDShape = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+type bundleRegistry interface {
+	deniedLister
+	ListBundles(ctx context.Context) ([]api.BundleSummary, error)
+	ExportBundle(ctx context.Context, bundleID string) ([]api.BundleFile, error)
+	GetSharedSkill(ctx context.Context, idOrName string) (*api.SharedSkillDetail, error)
+}
+
+type bundleManifest struct {
+	Name    string `json:"name"`
+	Version int32  `json:"version"`
+	Items   []struct {
+		Type string `json:"type"`
+		Ref  string `json:"ref"`
+		Hash string `json:"hash"`
+	} `json:"items"`
+	Folders          map[string]string `json:"folders"`
+	HiddenItemCount  int               `json:"hidden_item_count"`
+	NeededConnectors []string          `json:"needed_connectors"`
+	Withheld         map[string]string `json:"withheld"`
+}
+
+func resolveBundleID(ctx context.Context, registry bundleRegistry, ref string) (string, error) {
+	if bundleIDShape.MatchString(ref) {
+		return ref, nil
+	}
+	bundles, err := registry.ListBundles(ctx)
+	if err != nil {
+		return "", fmt.Errorf("list bundles: %w", err)
+	}
+	var matches []string
+	for _, b := range bundles {
+		if b.Name == ref && !b.Revoked && b.ReleasedVersion > 0 {
+			matches = append(matches, b.ID)
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return "", fmt.Errorf("no released bundle is named %q", ref)
+	case 1:
+		return matches[0], nil
+	default:
+		return "", fmt.Errorf("%d released bundles are named %q, install by id: %s", len(matches), ref, strings.Join(matches, ", "))
+	}
+}
+
+func bundleSkills(ctx context.Context, registry bundleRegistry, files []api.BundleFile) (bundleManifest, []*api.SharedSkillDetail, error) {
+	var manifest bundleManifest
+	content := map[string][]byte{}
+	for _, f := range files {
+		if _, twice := content[f.Path]; twice {
+			return manifest, nil, fmt.Errorf("the bundle export names %q twice", f.Path)
+		}
+		content[f.Path] = f.Content
+	}
+	raw, ok := content["bundle.json"]
+	if !ok {
+		return manifest, nil, fmt.Errorf("the bundle export carries no bundle.json")
+	}
+	delete(content, "bundle.json")
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		return manifest, nil, fmt.Errorf("read bundle.json: %w", err)
+	}
+	if manifest.HiddenItemCount > 0 || len(manifest.Withheld) > 0 {
+		reasons := make([]string, 0, len(manifest.Withheld))
+		for item, reason := range manifest.Withheld {
+			reasons = append(reasons, item+" is "+reason)
+		}
+		sort.Strings(reasons)
+		return manifest, nil, fmt.Errorf("nothing was installed: %d items are hidden from you and %d are withheld %s",
+			manifest.HiddenItemCount, len(manifest.Withheld), strings.Join(reasons, ", "))
+	}
+
+	var skills []*api.SharedSkillDetail
+	names := map[string]bool{}
+	for _, item := range manifest.Items {
+		if item.Type == "connector" {
+			continue
+		}
+		if item.Type != "skill" {
+			return manifest, nil, fmt.Errorf("nothing was installed: the bundle holds a %s (%s), which this command cannot install", item.Type, item.Ref)
+		}
+		folder := manifest.Folders[item.Type+":"+item.Ref]
+		if folder == "" {
+			return manifest, nil, fmt.Errorf("the bundle export names no folder for skill %s", item.Ref)
+		}
+		exported := map[string][]byte{}
+		for path, data := range content {
+			if rest, inside := strings.CutPrefix(path, folder+"/"); inside {
+				exported[rest] = data
+				delete(content, path)
+			}
+		}
+		body := string(exported[discovery.SkillFileName])
+		if body == "" || skillshare.ContentHash(body) != item.Hash {
+			return manifest, nil, fmt.Errorf("nothing was installed: the exported %s of skill %s does not match the released hash", discovery.SkillFileName, item.Ref)
+		}
+		detail, err := registry.GetSharedSkill(ctx, item.Ref)
+		if err != nil {
+			return manifest, nil, fmt.Errorf("fetch skill %s: %w", item.Ref, err)
+		}
+		if names[detail.Name] {
+			return manifest, nil, fmt.Errorf("nothing was installed: two skills in the bundle are named %q", detail.Name)
+		}
+		names[detail.Name] = true
+		pinned := &api.SharedSkillDetail{Body: body, Risk: detail.Risk}
+		pinned.Name, pinned.ContentHash = detail.Name, item.Hash
+		if len(exported) > 1 {
+			same := len(detail.Files) == len(exported)
+			for _, f := range detail.Files {
+				data, found := exported[f.Path]
+				same = same && found && bytes.Equal(data, f.Content)
+			}
+			if !same {
+				return manifest, nil, fmt.Errorf("nothing was installed: the bundle pins files of skill %q that differ from its released files, "+
+					"and the export does not say which are executable. Publish the bundle again", detail.Name)
+			}
+			pinned.Files, pinned.TreeHash = detail.Files, detail.TreeHash
+		}
+		skills = append(skills, pinned)
+	}
+	if len(content) > 0 {
+		return manifest, nil, fmt.Errorf("nothing was installed: the bundle export carries %d files that belong to no listed skill", len(content))
+	}
+	return manifest, skills, nil
+}
+
+func installBundle(ctx context.Context, registry bundleRegistry, ref string, targets []installTarget, force, dryRun bool) error {
+	id, err := resolveBundleID(ctx, registry, ref)
+	if err != nil {
+		return err
+	}
+	files, err := registry.ExportBundle(ctx, id)
+	if err != nil {
+		return fmt.Errorf("export bundle %q: %w", ref, err)
+	}
+	manifest, skills, err := bundleSkills(ctx, registry, files)
+	if err != nil {
+		return err
+	}
+	if len(skills) == 0 {
+		return fmt.Errorf("bundle %q holds no skills to install", manifest.Name)
+	}
+	denied, err := registry.ListDeniedSkills(ctx)
+	if err != nil {
+		return fmt.Errorf("cannot confirm that no skill in %q was withdrawn by your administrator, so nothing was installed (%w)", manifest.Name, err)
+	}
+	for _, skill := range skills {
+		if err := skillshare.AdmitInstall(skill.Name, skill.ContentHash, skill.Body, denied); err != nil {
+			return fmt.Errorf("nothing was installed: %w", err)
+		}
+		if err := skillshare.AdmitInstall(skill.Name, skill.TreeHash, skill.Body, denied); err != nil {
+			return fmt.Errorf("nothing was installed: %w", err)
+		}
+	}
+
+	fmt.Printf("Bundle:  %s (v%d, %d skills)\n", manifest.Name, manifest.Version, len(skills))
+	if len(manifest.NeededConnectors) > 0 {
+		fmt.Printf("Needs:   %s\n", strings.Join(manifest.NeededConnectors, ", "))
+	}
+	var failures []error
+	for _, skill := range skills {
+		printRiskVerdict(skill.Risk)
+		if err := installSharedSkill(ctx, registry, skill, targets, force, dryRun); err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", skill.Name, err))
+		}
+	}
+	if len(failures) > 0 {
+		return fmt.Errorf("%d of %d skills were not installed: %w", len(failures), len(skills), errors.Join(failures...))
 	}
 	return nil
 }
@@ -1054,7 +1242,11 @@ func syncAssignedSkills(ctx context.Context, registry assignmentRegistry, home s
 
 func installAssignedSkill(ctx context.Context, registry assignmentRegistry, record skillshare.AssignedSkills, item api.SkillAssignment, targets []installTarget, denied []skillshare.DeniedSkill) (string, error) {
 	if item.ItemType != "skill" {
-		return "failed", fmt.Errorf("assigned %ss are not installed by skill sync, install it with telara tap pull", item.ItemType)
+		how := "telara tap pull"
+		if item.ItemType == "bundle" {
+			how = "telara skill install --bundle " + item.ItemID
+		}
+		return "failed", fmt.Errorf("assigned %ss are not installed by skill sync, install it with %s", item.ItemType, how)
 	}
 	detail, err := registry.GetSharedSkill(ctx, item.ItemID)
 	if err != nil {

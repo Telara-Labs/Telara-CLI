@@ -95,3 +95,68 @@ func TestInstallStillInstallsWhatWasNeverWithdrawnAndWhatWasLifted(t *testing.T)
 		}
 	}
 }
+
+type fakeBundles struct {
+	fakeDenied
+	bundles []api.BundleSummary
+	details map[string]*api.SharedSkillDetail
+}
+
+func (f fakeBundles) ListBundles(context.Context) ([]api.BundleSummary, error) { return f.bundles, nil }
+
+func (f fakeBundles) ExportBundle(context.Context, string) ([]api.BundleFile, error) { return nil, nil }
+
+func (f fakeBundles) GetSharedSkill(_ context.Context, id string) (*api.SharedSkillDetail, error) {
+	detail, found := f.details[id]
+	if !found {
+		return nil, errors.New("not found")
+	}
+	return detail, nil
+}
+
+func TestBundleSkillsInstallsOnlyACompleteBundle(t *testing.T) {
+	body := "# Synthetic\n"
+	hash := skillshare.ContentHash(body)
+	named := &api.SharedSkillDetail{}
+	named.Name = "synthetic"
+	registry := fakeBundles{details: map[string]*api.SharedSkillDetail{"s1": named}}
+	export := func(manifest string, extra ...api.BundleFile) []api.BundleFile {
+		return append([]api.BundleFile{{Path: "bundle.json", Content: []byte(manifest)}, {Path: "skills/s1/SKILL.md", Content: []byte(body)}}, extra...)
+	}
+	complete := `{"name":"b","version":1,"items":[{"type":"skill","ref":"s1","hash":"` + hash + `"},{"type":"connector","ref":"c"}],"folders":{"skill:s1":"skills/s1"}}`
+
+	_, skills, err := bundleSkills(context.Background(), registry, export(complete))
+	if err != nil || len(skills) != 1 || skills[0].Name != "synthetic" || skills[0].ContentHash != hash {
+		t.Fatalf("complete bundle: skills=%v err=%v", skills, err)
+	}
+	for name, files := range map[string][]api.BundleFile{
+		"hidden item":   export(`{"hidden_item_count":1}`),
+		"withheld item": export(`{"withheld":{"skill:s1":"revoked"}}`),
+		"primitive":     export(`{"items":[{"type":"primitive","ref":"s1"}]}`),
+		"wrong hash":    export(strings.Replace(complete, hash, "sha256:0", 1)),
+		"unlisted file": export(complete, api.BundleFile{Path: "skills/other/SKILL.md", Content: []byte("x")}),
+		"changed files": export(complete, api.BundleFile{Path: "skills/s1/run.sh", Content: []byte("x")}),
+		"no manifest":   {{Path: "skills/s1/SKILL.md", Content: []byte(body)}},
+	} {
+		if _, skills, err := bundleSkills(context.Background(), registry, files); err == nil || len(skills) != 0 {
+			t.Fatalf("%s: skills=%v err=%v", name, skills, err)
+		}
+	}
+}
+
+func TestResolveBundleIDRefusesAnAbsentOrAmbiguousName(t *testing.T) {
+	registry := fakeBundles{bundles: []api.BundleSummary{
+		{ID: "one", Name: "a", ReleasedVersion: 1},
+		{ID: "two", Name: "b", ReleasedVersion: 1},
+		{ID: "three", Name: "b", ReleasedVersion: 2},
+		{ID: "four", Name: "c", ReleasedVersion: 1, Revoked: true},
+	}}
+	if id, err := resolveBundleID(context.Background(), registry, "a"); err != nil || id != "one" {
+		t.Fatalf("id=%q err=%v", id, err)
+	}
+	for _, name := range []string{"b", "c", "d"} {
+		if _, err := resolveBundleID(context.Background(), registry, name); err == nil {
+			t.Fatalf("%s resolved", name)
+		}
+	}
+}

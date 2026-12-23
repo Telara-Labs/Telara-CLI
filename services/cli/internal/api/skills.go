@@ -355,3 +355,49 @@ func (c *Client) ReportSkillAssignmentStates(ctx context.Context, deviceKey stri
 	body := map[string]any{"device_key": deviceKey, "states": states}
 	return c.do(ctx, "POST", "/v1/cli/skills/assignments/states", body, nil)
 }
+
+type BundleSummary struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	ReleasedVersion int32  `json:"released_version"`
+	Revoked         bool   `json:"revoked"`
+}
+
+type BundleFile struct {
+	Path    string `json:"path"`
+	Content []byte `json:"content"`
+}
+
+func (c *Client) ListBundles(ctx context.Context) ([]BundleSummary, error) {
+	var all []BundleSummary
+	seen := map[string]bool{}
+	token := ""
+	for {
+		var page struct {
+			Bundles       []BundleSummary `json:"bundles"`
+			NextPageToken string          `json:"next_page_token"`
+		}
+		if err := c.do(ctx, "GET", "/v1/bundles?page_token="+url.QueryEscape(token), nil, &page); err != nil {
+			return nil, err
+		}
+		all = append(all, page.Bundles...)
+		if page.NextPageToken == "" {
+			return all, nil
+		}
+		if seen[page.NextPageToken] {
+			return nil, fmt.Errorf("the bundle list repeated a page token, so it could not be read to the end")
+		}
+		seen[page.NextPageToken] = true
+		token = page.NextPageToken
+	}
+}
+
+func (c *Client) ExportBundle(ctx context.Context, bundleID string) ([]BundleFile, error) {
+	var resp struct {
+		Files []BundleFile `json:"files"`
+	}
+	if err := c.do(ctx, "GET", "/v1/bundles/"+url.PathEscape(bundleID)+":export", nil, &resp); err != nil {
+		return nil, err
+	}
+	return resp.Files, nil
+}

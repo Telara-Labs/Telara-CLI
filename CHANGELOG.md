@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `telara skill install --bundle <name|id>` installs every skill of a released bundle, and installs nothing when any item is hidden, withheld or unsupported.
+
 - `telara mcp session` takes a SPIFFE Workload API socket (`--spiffe-socket`) and can keep a session file renewed (`--renew-file`).
 
 - Windows reads managed capture settings from `HKLM\SOFTWARE\Policies\Telara\Capture`.
