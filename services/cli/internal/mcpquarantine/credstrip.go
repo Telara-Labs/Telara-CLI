@@ -206,7 +206,7 @@ type candidate struct {
 	unhandled string
 }
 
-var credentialMapFields = []string{"env", "headers", "http_headers"}
+var credentialMapFields = []string{"env", "environment", "headers", "http_headers"}
 
 // entryCandidates lists every string value of one server entry that could hold
 // a credential, in a stable order.
@@ -228,6 +228,17 @@ func entryCandidates(entry *object) []candidate {
 				continue
 			}
 			out = appendWithParams(out, candidate{loc: location{Field: field, Name: k, Index: -1}, value: s, secretNamed: secretWord.MatchString(k)})
+		}
+	}
+	if raw, ok := entry.get("command"); ok {
+		var argv []string
+		if json.Unmarshal(raw, &argv) == nil {
+			prev := ""
+			for i, s := range argv {
+				out = appendWithParams(out, candidate{loc: location{Field: "command", Index: i}, value: s, secretNamed: argSecretNamed(s, prev),
+					unhandled: "a value in a command list cannot be edited"})
+				prev = s
+			}
 		}
 	}
 	if raw, ok := entry.get("args"); ok {
@@ -481,6 +492,12 @@ func stripFile(homeDir string, f discovery.MCPConfigFile, strips []CredentialStr
 	unhandled := func(server, note string) []Action {
 		return []Action{{Server: server, ClientID: f.ClientID, Path: f.Path, Kind: "credential_unhandled", Note: note}}
 	}
+	commented := false
+	if !json.Valid(data) {
+		if _, normalized, cleanErr := discovery.CleanJSONC(data); cleanErr == nil {
+			data, commented = normalized, true
+		}
+	}
 	doc, err := parseObject(data)
 	if err != nil {
 		return unhandled("", "the file is not a JSON object ("+err.Error()+"); no credential in it was checked, and it was left unchanged"), nil
@@ -520,6 +537,14 @@ func stripFile(homeDir string, f discovery.MCPConfigFile, strips []CredentialStr
 		sort.Ints(idx)
 		for _, i := range idx {
 			c := cands[i]
+			reason := c.unhandled
+			if commented {
+				reason = "the file has comments or trailing commas"
+			}
+			if reason != "" {
+				actions = append(actions, unhandled(key, "a listed credential was not taken out: "+reason+"; the file was left unchanged")...)
+				continue
+			}
 			rec := CredentialRecord{Client: f.ClientID, Path: f.Path, ItemsKey: f.ItemsKey, Server: key, Field: c.loc.Field, Name: c.loc.Name,
 				Index: c.loc.Index, Param: c.loc.Param, ParamN: c.loc.ParamN, Userinfo: c.loc.Userinfo, Matched: matches[i], Original: c.value, QuarantinedAt: now.UTC()}
 			if c.parentRef > 0 {

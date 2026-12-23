@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"net/url"
 	"os"
@@ -50,6 +49,10 @@ const (
 	// ClientGoose is the client registry's "goose" identity, which has no
 	// generated CLI constant.
 	ClientGoose = "goose"
+
+	ClientClaudeDesktop = "claude-desktop"
+	ClientZed           = "zed"
+	ClientOpenCode      = "opencode"
 )
 
 type configFormat string
@@ -147,7 +150,8 @@ func scanCatalogSource(src catalogFileSource) ConfigScanResult {
 
 	seen := map[string]bool{}
 	found := false
-	for _, raw := range src.ConfigPaths {
+	legacy := len(src.ConfigPaths) > 1 && !src.LocationKeyed
+	for i, raw := range src.ConfigPaths {
 		path := resolveConfigPath(raw)
 		if seen[path] {
 			continue
@@ -181,7 +185,7 @@ func scanCatalogSource(src catalogFileSource) ConfigScanResult {
 		}
 		found = true
 		location := ""
-		if len(src.ConfigPaths) > 1 {
+		if legacy || (src.LocationKeyed && i > 0) {
 			// Keep all new file-specific observations separate from legacy
 			// pathless IDs until their provenance has been reconciled.
 			sum := sha256.Sum256([]byte(raw))
@@ -204,7 +208,7 @@ func scanCatalogSource(src catalogFileSource) ConfigScanResult {
 	}
 	if !found {
 		result.Status = ScanFileAbsent
-		if len(src.ConfigPaths) > 1 {
+		if legacy {
 			result.Status, result.ErrorClass = ScanIdentityMigration, "identity_migration_pending"
 		}
 		return result
@@ -233,7 +237,7 @@ func scanCatalogSource(src catalogFileSource) ConfigScanResult {
 		}
 	}
 	result.Status = ScanOK
-	if len(src.ConfigPaths) > 1 {
+	if legacy {
 		result.Status, result.ErrorClass = ScanIdentityMigration, "identity_migration_pending"
 	}
 	return result
@@ -531,10 +535,11 @@ func parseConfig(data []byte, format configFormat) (map[string]interface{}, erro
 	var top map[string]interface{}
 	switch format {
 	case configJSON:
-		if err := rejectDuplicateJSONKeys(data); err != nil {
+		_, normalized, err := CleanJSONC(data)
+		if err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal(data, &top); err != nil {
+		if err := json.Unmarshal(normalized, &top); err != nil {
 			return nil, err
 		}
 		if top == nil {
@@ -566,64 +571,164 @@ func parseConfig(data []byte, format configFormat) (map[string]interface{}, erro
 	return top, nil
 }
 
-// rejectDuplicateJSONKeys checks the entire document, including nested
-// server objects. encoding/json otherwise silently keeps the last duplicate.
-func rejectDuplicateJSONKeys(data []byte) error {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	var value func() error
-	value = func() error {
-		tok, err := dec.Token()
-		if err != nil {
-			return err
+func CleanJSONC(data []byte) ([]byte, []byte, error) {
+	clean := append([]byte(nil), data...)
+	inString, escaped := false, false
+	for i := 0; i < len(data); i++ {
+		c := data[i]
+		if inString {
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inString = false
+			}
+			continue
 		}
-		delim, ok := tok.(json.Delim)
-		if !ok {
-			return nil
+		if c == '"' {
+			inString = true
+			continue
 		}
-		switch delim {
-		case '{':
-			seen := map[string]bool{}
-			for dec.More() {
-				key, err := dec.Token()
-				if err != nil {
-					return err
+		if c != '/' || i+1 >= len(data) {
+			continue
+		}
+		if data[i+1] == '/' {
+			clean[i] = ' '
+			i++
+			clean[i] = ' '
+			for i+1 < len(data) && data[i+1] != '\n' && data[i+1] != '\r' {
+				i++
+				clean[i] = ' '
+			}
+		} else if data[i+1] == '*' {
+			clean[i] = ' '
+			i++
+			clean[i] = ' '
+			closed := false
+			for i+1 < len(data) {
+				i++
+				if data[i] == '*' && data[i+1] == '/' {
+					clean[i] = ' '
+					i++
+					clean[i] = ' '
+					closed = true
+					break
 				}
-				name, ok := key.(string)
-				if !ok || seen[name] {
-					return fmt.Errorf("duplicate or invalid JSON object key")
-				}
-				seen[name] = true
-				if err := value(); err != nil {
-					return err
+				if data[i] != '\n' && data[i] != '\r' {
+					clean[i] = ' '
 				}
 			}
-		case '[':
-			for dec.More() {
-				if err := value(); err != nil {
-					return err
-				}
+			if !closed {
+				return nil, nil, fmt.Errorf("unterminated JSONC comment")
 			}
-		default:
-			return fmt.Errorf("unexpected JSON delimiter")
 		}
-		_, err = dec.Token()
+	}
+	normalized := append([]byte(nil), clean...)
+	inString, escaped = false, false
+	for i, c := range clean {
+		if inString {
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inString = false
+			}
+			continue
+		}
+		if c == '"' {
+			inString = true
+			continue
+		}
+		if c == ',' {
+			j := i + 1
+			for j < len(clean) && isJSONSpace(clean[j]) {
+				j++
+			}
+			if j < len(clean) && (clean[j] == '}' || clean[j] == ']') {
+				normalized[i] = ' '
+			}
+		}
+	}
+	if !json.Valid(normalized) {
+		return nil, nil, fmt.Errorf("invalid JSONC")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(normalized))
+	decoder.UseNumber()
+	if err := ValidateJSONValue(decoder, 0); err != nil {
+		return nil, nil, fmt.Errorf("invalid JSONC: %w", err)
+	}
+	return clean, normalized, nil
+}
+
+func ValidateJSONValue(decoder *json.Decoder, depth int) error {
+	if depth > 512 {
+		return fmt.Errorf("nesting exceeds 512 levels")
+	}
+	token, err := decoder.Token()
+	if err != nil {
 		return err
 	}
-	if err := value(); err != nil {
-		return err
+	delim, ok := token.(json.Delim)
+	if !ok {
+		return nil
 	}
-	if _, err := dec.Token(); err != io.EOF {
-		return fmt.Errorf("trailing data after JSON configuration")
+	switch delim {
+	case '{':
+		seen := make(map[string]bool)
+		for decoder.More() {
+			keyToken, err := decoder.Token()
+			if err != nil {
+				return err
+			}
+			key, ok := keyToken.(string)
+			if !ok {
+				return fmt.Errorf("object key is not a string")
+			}
+			if seen[key] {
+				return fmt.Errorf("duplicate object key %q", key)
+			}
+			seen[key] = true
+			if err := ValidateJSONValue(decoder, depth+1); err != nil {
+				return err
+			}
+		}
+		end, err := decoder.Token()
+		if err != nil || end != json.Delim('}') {
+			return fmt.Errorf("invalid object close")
+		}
+	case '[':
+		for decoder.More() {
+			if err := ValidateJSONValue(decoder, depth+1); err != nil {
+				return err
+			}
+		}
+		end, err := decoder.Token()
+		if err != nil || end != json.Delim(']') {
+			return fmt.Errorf("invalid array close")
+		}
+	default:
+		return fmt.Errorf("unexpected delimiter %q", delim)
 	}
 	return nil
 }
+func isJSONSpace(c byte) bool { return c == ' ' || c == '\n' || c == '\r' || c == '\t' }
 
 func discoverServer(name string, entry map[string]interface{}) DiscoveredServer {
 	command := stringValue(entry, "command")
 	if command == "" {
-		command = stringValue(entry, "cmd") // Goose
+		command = stringValue(entry, "cmd")
 	}
 	args := stringSliceValue(entry, "args")
+	var nestedEnv map[string]string
+	if argv := stringSliceValue(entry, "command"); len(argv) > 0 {
+		command, args = argv[0], append(argv[1:len(argv):len(argv)], args...)
+	}
+	if nested, ok := mapValue(entry, "command"); ok {
+		command, args = stringValue(nested, "path"), stringSliceValue(nested, "args")
+		nestedEnv = stringMapValue(nested, "env")
+	}
 	rawURL := stringValue(entry, "url")
 	if rawURL == "" {
 		rawURL = stringValue(entry, "uri") // Goose
@@ -638,8 +743,10 @@ func discoverServer(name string, entry map[string]interface{}) DiscoveredServer 
 		}
 	}
 	env := stringMapValue(entry, "env")
-	for key, value := range stringMapValue(entry, "envs") { // Goose
-		env[key] = value
+	for _, extra := range []map[string]string{stringMapValue(entry, "envs"), stringMapValue(entry, "environment"), nestedEnv} {
+		for key, value := range extra {
+			env[key] = value
+		}
 	}
 	credentialClass, credentialHint := ClassifyCredential(headers, env)
 

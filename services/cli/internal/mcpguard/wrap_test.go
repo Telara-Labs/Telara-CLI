@@ -33,11 +33,22 @@ func TestWrapAndRestoreEveryClientFormat(t *testing.T) {
 		t.Fatal(err)
 	}
 	guarded := map[string]bool{}
+	remote := 0
 	for _, s := range states {
+		if s.Remote {
+			remote++
+			if s.Guarded || s.Server != "web" || s.Reason == "" {
+				t.Errorf("remote server not reported as unguarded: %+v", s)
+			}
+			continue
+		}
 		if !s.Guarded {
 			t.Errorf("not guarded: %+v", s)
 		}
 		guarded[s.Path] = true
+	}
+	if remote != 1 {
+		t.Errorf("remote servers reported %d, want 1", remote)
 	}
 	for path := range originals {
 		if !guarded[path] {
@@ -69,5 +80,42 @@ func TestUnsupportedFormatIsListed(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(path); string(got) != body {
 		t.Fatalf("changed: %s", got)
+	}
+}
+
+func TestWrapAndRestoreCommandListAndCommentedSettings(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	opencode := filepath.Join(home, ".config", "opencode", "opencode.json")
+	project := filepath.Join(cwd, ".zed", "settings.json")
+	originals := map[string]string{
+		opencode: `{"mcp":{"fs":{"type":"local","command":["npx","-y","fs"]}}}`,
+		project:  "// mine\n{\n  \"context_servers\": {\"fs\": {\"command\": \"npx\", \"args\": [\"fs\"],},},\n}\n",
+	}
+	for path, body := range originals {
+		put(t, path, body)
+	}
+	states, err := Wrap(home, cwd, "/usr/local/bin/telara")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(states) != 2 || !states[0].Guarded || !states[1].Guarded {
+		t.Fatalf("%+v", states)
+	}
+	wrapped, err := os.ReadFile(opencode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"mcp":{"fs":{"type":"local","command":["/usr/local/bin/telara","mcp","guard","--name","fs","--","npx","-y","fs"]}}}`
+	if string(wrapped) != want {
+		t.Fatalf("command list not wrapped: %s", wrapped)
+	}
+	if _, err := Restore(home, cwd); err != nil {
+		t.Fatal(err)
+	}
+	for path, body := range originals {
+		got, err := os.ReadFile(path)
+		if err != nil || string(got) != body {
+			t.Errorf("%s not restored: %q %v", path, got, err)
+		}
 	}
 }

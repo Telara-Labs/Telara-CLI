@@ -12,6 +12,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/api"
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/config"
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/discovery"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/hooks"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/mcpguard"
 )
@@ -114,20 +116,28 @@ func localServerStates() ([]mcpguard.ServerState, error) {
 }
 
 func printGuardStates(out io.Writer, states []mcpguard.ServerState) {
+	telara := discovery.NormalizeEndpointHost(config.ScanSubmitEndpoint())
 	for _, s := range states {
+		if s.Remote && discovery.NormalizeEndpointHost(s.Address) == telara {
+			continue
+		}
 		name := s.Server
 		if name == "" {
 			name = "(all servers)"
 		}
+		kind := "Local"
+		if s.Remote {
+			kind = "Remote"
+		}
 		switch {
 		case s.Guarded:
-			fmt.Fprintf(out, "Local server %s: guarded (%s)\n", name, s.Path)
+			fmt.Fprintf(out, "%s server %s: guarded (%s)\n", kind, name, s.Path)
 		default:
 			reason := s.Reason
 			if reason != "" {
 				reason = ": " + reason
 			}
-			fmt.Fprintf(out, "Local server %s: not guarded%s (%s)\n", name, reason, s.Path)
+			fmt.Fprintf(out, "%s server %s: not guarded%s (%s)\n", kind, name, reason, s.Path)
 		}
 	}
 }

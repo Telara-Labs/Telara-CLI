@@ -149,6 +149,16 @@ func userPathClass(rel string) string {
 		return "user_global:windsurf"
 	case rel == ".aws/amazonq/mcp.json":
 		return "user_global:amazon_q"
+	case strings.HasSuffix(rel, "/Claude/claude_desktop_config.json"):
+		return "user_global:claude_desktop"
+	case strings.HasSuffix(rel, "/Code/User/mcp.json"), strings.Contains(rel, "/Code/User/profiles/"):
+		return "user_global:vscode"
+	case rel == ".config/zed/settings.json", rel == "AppData/Roaming/Zed/settings.json":
+		return "user_global:zed"
+	case rel == ".config/opencode/opencode.json", rel == ".config/opencode/opencode.jsonc":
+		return "user_global:opencode"
+	case rel == ".config/opencode/skills":
+		return "user_global:opencode_skills"
 	default:
 		// Not a recognised global location. Empty means "undecided" so the
 		// caller can fall through to the project check rather than asserting
@@ -167,6 +177,10 @@ func isProjectPath(path string) bool {
 		"/.vscode/mcp.json",
 		"/.windsurf/mcp_config.json",
 		"/.amazonq/mcp.json",
+		"/.zed/settings.json",
+		"/opencode.json",
+		"/opencode.jsonc",
+		"/.opencode/skills",
 		// Repo-local skills. A skill committed to a repository reaches every
 		// engineer who checks it out, so misreading it as managed_system would
 		// hide the widest-blast-radius case there is.

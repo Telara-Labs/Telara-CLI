@@ -116,7 +116,7 @@ func TestEveryFileSourceHasADocumentedShapeFixtureTheScannerReads(t *testing.T) 
 			}
 			result := scanCatalogSource(scan)
 			want := ScanOK
-			if len(scan.ConfigPaths) > 1 {
+			if len(scan.ConfigPaths) > 1 && !scan.LocationKeyed {
 				want = ScanIdentityMigration
 			}
 			if result.Status != want || result.DroppedRecords != 0 {

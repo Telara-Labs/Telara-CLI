@@ -82,5 +82,29 @@
   "windsurf__project.json": {
     "documented_format": "Windsurf mcp_config.json (mcpServers object)",
     "provenance": "authored from documented config shape, not a recorded file from a real machine"
+  },
+  "claude_desktop__global.json": {
+    "documented_format": "Claude Desktop claude_desktop_config.json (mcpServers object)",
+    "provenance": "authored from documented config shape, not a recorded file from a real machine"
+  },
+  "vscode__global.json": {
+    "documented_format": "VS Code user mcp.json (servers object)",
+    "provenance": "authored from documented config shape, not a recorded file from a real machine"
+  },
+  "zed__global.json": {
+    "documented_format": "Zed settings.json (context_servers object)",
+    "provenance": "authored from documented config shape, not a recorded file from a real machine"
+  },
+  "zed__project.json": {
+    "documented_format": "Zed project settings.json (context_servers object)",
+    "provenance": "authored from documented config shape, not a recorded file from a real machine"
+  },
+  "opencode__global.json": {
+    "documented_format": "OpenCode opencode.json (mcp object)",
+    "provenance": "authored from documented config shape, not a recorded file from a real machine"
+  },
+  "opencode__project.json": {
+    "documented_format": "OpenCode project opencode.json (mcp object)",
+    "provenance": "authored from documented config shape, not a recorded file from a real machine"
   }
 }

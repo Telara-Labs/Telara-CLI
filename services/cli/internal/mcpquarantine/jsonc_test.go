@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/discovery"
 )
 
 func TestJSONCQuarantinePreservesCommentsAndRestores(t *testing.T) {
@@ -44,7 +46,7 @@ func TestJSONCQuarantinePreservesCommentsAndRestores(t *testing.T) {
 			if err != nil || !strings.Contains(string(body), "/*inside*/") || !strings.Contains(string(body), `https://example/x//y`) {
 				t.Fatalf("after restore: %s %v", body, err)
 			}
-			if _, _, err = jsoncClean(body); err != nil {
+			if _, _, err = discovery.CleanJSONC(body); err != nil {
 				t.Fatal(err)
 			}
 		})

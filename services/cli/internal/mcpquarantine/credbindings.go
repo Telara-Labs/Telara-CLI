@@ -105,6 +105,9 @@ func CredentialBindings(homeDir string, strips []CredentialStrip) ([]discovery.C
 		if !ok {
 			continue
 		}
+		if _, normalized, err := discovery.CleanJSONC(data); err == nil {
+			data = normalized
+		}
 		doc, err := parseObject(data)
 		if err != nil {
 			complete = false

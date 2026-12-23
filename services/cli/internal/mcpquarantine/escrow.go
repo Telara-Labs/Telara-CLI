@@ -51,7 +51,7 @@ func StripEntry(raw json.RawMessage) (json.RawMessage, []string, error) {
 	if !json.Valid(raw) {
 		return nil, nil, fmt.Errorf("the entry is not valid JSON")
 	}
-	if _, _, err := jsoncClean(raw); err != nil {
+	if _, _, err := discovery.CleanJSONC(raw); err != nil {
 		return nil, nil, fmt.Errorf("the entry is ambiguous: %w", err)
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))

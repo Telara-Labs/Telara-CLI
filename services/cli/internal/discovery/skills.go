@@ -128,6 +128,8 @@ func allSkillSpecs() []skillScanSpec {
 		)
 	}
 	return append(specs,
+		skillScanSpec{ClientOpenCode, ScopeGlobalSkills, filepath.Join(home, ".config", "opencode", "skills")},
+		skillScanSpec{ClientOpenCode, ScopeProjectSkills, filepath.Join(cwd, ".opencode", "skills")},
 		skillScanSpec{ClientCodex, ScopeGlobalSharedSkills, filepath.Join(home, ".agents", "skills")},
 		skillScanSpec{ClientCodex, ScopeProjectSharedSkills, filepath.Join(cwd, ".agents", "skills")},
 	)

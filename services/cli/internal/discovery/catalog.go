@@ -1,8 +1,11 @@
 package discovery
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 )
 
@@ -18,6 +21,7 @@ type catalogFileSource struct {
 	ClientID        string
 	Scope           string
 	ConfigPaths     []string
+	LocationKeyed   bool
 	Resources       []aiEstateResourceSpec
 }
 
@@ -38,6 +42,11 @@ type aiEstateResourceSpec struct {
 // makes the immutable definitions safe for tests and future callers.
 func fileSources() ([]catalogFileSource, error) {
 	sources := cliFileSources()
+	for i := range sources {
+		if sources[i].IntegrationName == "vscode" && sources[i].Scope == ScopeGlobal {
+			sources[i].ConfigPaths = append(sources[i].ConfigPaths, vscodeProfileConfigs(vscodeUserDir(runtime.GOOS))...)
+		}
+	}
 	// Cline may store its CLI MCP settings outside the default location.
 	// This is the vendor's existing override, not a Telara setting.
 	if custom := os.Getenv("CLINE_MCP_SETTINGS_PATH"); custom != "" {
@@ -102,7 +111,55 @@ func cliFileSources() []catalogFileSource {
 		mcpObjectSource("windsurf", ClientWindsurf, ScopeGlobal, []string{"~/.codeium/windsurf/mcp_config.json", "~/.config/devin/mcp_config.json"}, "mcpServers"),
 		mcpObjectSource("windsurf", ClientWindsurf, ScopeProject, []string{".windsurf/mcp_config.json", ".devin/mcp_config.json", ".devin/mcp_config.local.json"}, "mcpServers"),
 		mcpObjectSource("vscode", ClientVSCode, ScopeProject, []string{".vscode/mcp.json"}, "servers"),
+		locationKeyed(mcpObjectSource("vscode", ClientVSCode, ScopeGlobal, []string{vscodeUserDir(runtime.GOOS) + "/mcp.json"}, "servers")),
+		mcpObjectSource("claude_desktop", ClientClaudeDesktop, ScopeGlobal, []string{appConfigDir(runtime.GOOS, "Claude") + "/claude_desktop_config.json"}, "mcpServers"),
+		mcpObjectSource("zed", ClientZed, ScopeGlobal, []string{zedSettingsPath(runtime.GOOS)}, "context_servers"),
+		mcpObjectSource("zed", ClientZed, ScopeProject, []string{".zed/settings.json"}, "context_servers"),
+		locationKeyed(mcpObjectSource("opencode", ClientOpenCode, ScopeGlobal, []string{"~/.config/opencode/opencode.json", "~/.config/opencode/opencode.jsonc"}, "mcp")),
+		locationKeyed(mcpObjectSource("opencode", ClientOpenCode, ScopeProject, []string{"opencode.json", "opencode.jsonc"}, "mcp")),
 	}
+}
+
+func locationKeyed(src catalogFileSource) catalogFileSource {
+	src.LocationKeyed = true
+	return src
+}
+
+func appConfigDir(goos, app string) string {
+	switch goos {
+	case "darwin":
+		return "~/Library/Application Support/" + app
+	case "windows":
+		return "~/AppData/Roaming/" + app
+	}
+	return "~/.config/" + app
+}
+
+func vscodeUserDir(goos string) string { return appConfigDir(goos, "Code") + "/User" }
+
+func zedSettingsPath(goos string) string {
+	if goos == "windows" {
+		return "~/AppData/Roaming/Zed/settings.json"
+	}
+	return "~/.config/zed/settings.json"
+}
+
+func vscodeProfileConfigs(userDir string) []string {
+	profiles := userDir + "/profiles"
+	entries, err := os.ReadDir(resolveConfigPath(profiles))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return []string{profiles}
+	}
+	var out []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			out = append(out, profiles+"/"+entry.Name()+"/mcp.json")
+		}
+	}
+	return out
 }
 
 func mcpObjectSource(integration, client, scope string, paths []string, itemsPath string) catalogFileSource {

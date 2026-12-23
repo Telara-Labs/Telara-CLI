@@ -1,0 +1,6 @@
+{
+  "mcpServers": {
+    "github": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"]},
+    "remote-docs": {"url": "https://docs.example.com/mcp"}
+  }
+}

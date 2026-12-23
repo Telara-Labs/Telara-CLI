@@ -1,6 +1,10 @@
 package mcpquarantine
 
-import "fmt"
+import (
+	"fmt"
+
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/discovery"
+)
 
 type Span struct {
 	Key        string
@@ -10,7 +14,7 @@ type Span struct {
 }
 
 func ObjectSpans(data []byte, path []string) (spans []Span, found bool, err error) {
-	_, norm, err := jsoncClean(data)
+	_, norm, err := discovery.CleanJSONC(data)
 	if err != nil {
 		return nil, false, err
 	}

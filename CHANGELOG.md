@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `telara scan` now reads the MCP servers of Claude Desktop, the VS Code user configuration and profiles, Zed and OpenCode, and OpenCode skills. Configuration files with comments or trailing commas are read instead of reported as unreadable (TENG-4306).
+- The local MCP guard wraps OpenCode command lists, and remote servers and entries it cannot start are listed as not checked on this device instead of being left out (TENG-4306).
 - Added `telara mcp deploy`, which runs your own MCP server inside your Telara installation from a container image pinned by digest, and `telara mcp deployment <id>`, which shows its state. Both need an installation that hosts servers and refuse with the reason where it does not (TENG-4632).
 - Added `telara capture seal list` and `telara capture seal revoke <id>` (TENG-4318).
 - Added `telara handoff request --orchestrate`, which sends one request to Telara and prints the drafted plan, its parts and who each part is suggested for. Nothing starts until a person confirms the plan (TENG-4605).

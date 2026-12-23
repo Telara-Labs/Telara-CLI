@@ -164,7 +164,7 @@ func quarantineFlatFile(homeDir string, f discovery.MCPConfigFile, blocked map[s
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", f.Path, err)
 	}
-	if strings.EqualFold(filepath.Ext(f.Path), ".jsonc") {
+	if strings.EqualFold(filepath.Ext(f.Path), ".jsonc") || (strings.EqualFold(filepath.Ext(f.Path), ".json") && !json.Valid(data)) {
 		return quarantineJSONC(homeDir, f, data, blocked, now)
 	}
 	if strings.EqualFold(filepath.Ext(f.Path), ".yaml") || strings.EqualFold(filepath.Ext(f.Path), ".yml") {
@@ -402,7 +402,7 @@ type object struct {
 func parseObject(data []byte) (*object, error) {
 	validation := json.NewDecoder(bytes.NewReader(data))
 	validation.UseNumber()
-	if err := jsoncValidateValue(validation, 0); err != nil {
+	if err := discovery.ValidateJSONValue(validation, 0); err != nil {
 		return nil, fmt.Errorf("ambiguous JSON object: %w", err)
 	}
 	if _, err := validation.Token(); err != io.EOF {

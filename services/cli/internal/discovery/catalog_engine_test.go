@@ -835,3 +835,36 @@ func TestEveryCLIRegistrySourceExecutes(t *testing.T) {
 // a future reader grepping for "network" in this test file finds the intent
 // even though the assertion above is the load-bearing one.
 var _ = os.ReadFile
+
+func TestDeviceClientShapesAreReadWithCommentsAndCommandLists(t *testing.T) {
+	cases := []struct {
+		name, body, items, command, credential string
+	}{
+		{"zed", "// c\n{\"context_servers\":{\"s\":{\"command\":\"npx\",\"args\":[\"-y\",\"pkg\"],},},}", "context_servers", "stdio:pkg", ""},
+		{"zed_nested", `{"context_servers":{"s":{"command":{"path":"npx","args":["-y","pkg"],"env":{"API_TOKEN":"abcdefgh1234567"}}}}}`, "context_servers", "stdio:pkg", "API_TOKEN"},
+		{"opencode", `{"mcp":{"s":{"type":"local","command":["npx","-y","pkg"],"environment":{"API_TOKEN":"abcdefgh1234567"}}}}`, "mcp", "stdio:pkg", "API_TOKEN"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			writeFixture(t, path, c.body)
+			result := scanCatalogSource(mcpObjectSource("fixture", "fixture", ScopeGlobal, []string{path}, c.items))
+			requireStatus(t, result, ScanOK)
+			if len(result.Servers) != 1 || result.Servers[0].CommandIdentity != c.command || result.Servers[0].CredentialHint != c.credential {
+				t.Fatalf("%+v", result.Servers)
+			}
+		})
+	}
+}
+
+func TestLocationKeyedSourceKeepsTheFirstPathIdentity(t *testing.T) {
+	dir := t.TempDir()
+	first, second := filepath.Join(dir, "a.json"), filepath.Join(dir, "b.json")
+	writeFixture(t, first, `{"servers":{"s":{"command":"one"}}}`)
+	writeFixture(t, second, `{"servers":{"s":{"command":"two"}}}`)
+	result := scanCatalogSource(locationKeyed(mcpObjectSource("fixture", "fixture", ScopeGlobal, []string{first, second}, "servers")))
+	requireStatus(t, result, ScanOK)
+	if len(result.Servers) != 2 || result.Servers[0].sourceLocationKey != "" || result.Servers[1].sourceLocationKey == "" {
+		t.Fatalf("%+v", result.Servers)
+	}
+}

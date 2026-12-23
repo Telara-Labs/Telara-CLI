@@ -27,6 +27,8 @@ type ServerState struct {
 	Server  string `json:"server,omitempty"`
 	Guarded bool   `json:"guarded"`
 	Reason  string `json:"reason,omitempty"`
+	Remote  bool   `json:"remote,omitempty"`
+	Address string `json:"-"`
 }
 
 type backup struct {
@@ -257,6 +259,7 @@ type server struct {
 	CommandKey string
 	Command    string
 	Args       []string
+	Argv       bool
 }
 
 type change func(name string, s server) (server, string)
@@ -279,21 +282,28 @@ func guardEntry(name string, s server, exe string) (server, string) {
 		return s, ""
 	}
 	args := append([]string{"mcp", "guard", "--name", name, "--", s.Command}, s.Args...)
-	return server{CommandKey: s.CommandKey, Command: exe, Args: args}, ""
+	return server{CommandKey: s.CommandKey, Command: exe, Args: args, Argv: s.Argv}, ""
 }
 
 func unguardEntry(_ string, s server) (server, string) {
 	if !isGuarded(s) {
 		return s, ""
 	}
-	return server{CommandKey: s.CommandKey, Command: s.Args[5], Args: append([]string{}, s.Args[6:]...)}, ""
+	return server{CommandKey: s.CommandKey, Command: s.Args[5], Args: append([]string{}, s.Args[6:]...), Argv: s.Argv}, ""
 }
 
-func launch(entry map[string]any) (s server, local bool, reason string) {
+func remoteAddress(entry map[string]any) string {
 	for _, key := range []string{"url", "uri", "serverUrl", "httpUrl"} {
 		if v, ok := entry[key].(string); ok && v != "" {
-			return s, false, ""
+			return v
 		}
+	}
+	return ""
+}
+
+func launch(entry map[string]any, argvAllowed bool) (s server, local bool, reason string) {
+	if remoteAddress(entry) != "" {
+		return s, false, ""
 	}
 	s.CommandKey = "command"
 	if _, ok := entry["command"]; !ok {
@@ -301,6 +311,20 @@ func launch(entry map[string]any) (s server, local bool, reason string) {
 			return s, false, ""
 		}
 		s.CommandKey = "cmd"
+	}
+	if list, isList := entry[s.CommandKey].([]any); isList && argvAllowed {
+		for _, item := range list {
+			arg, ok := item.(string)
+			if !ok {
+				return s, true, "an argument is not a string"
+			}
+			s.Args = append(s.Args, arg)
+		}
+		if len(s.Args) == 0 || s.Args[0] == "" {
+			return s, true, "the command list is empty"
+		}
+		s.Command, s.Args, s.Argv = s.Args[0], s.Args[1:], true
+		return s, true, ""
 	}
 	command, ok := entry[s.CommandKey].(string)
 	if !ok || command == "" {
@@ -328,9 +352,13 @@ func same(a, b server) bool {
 }
 
 func decide(f discovery.MCPConfigFile, name string, entry map[string]any, apply change) (server, bool, *ServerState) {
-	s, local, reason := launch(entry)
+	s, local, reason := launch(entry, f.ClientID == discovery.ClientOpenCode)
 	if !local {
-		return s, false, nil
+		state := &ServerState{Client: f.ClientID, Path: f.Path, Server: name, Reason: "no launch command or address, not checked on this device"}
+		if address := remoteAddress(entry); address != "" {
+			state.Remote, state.Address, state.Reason = true, address, "remote server, not checked on this device"
+		}
+		return s, false, state
 	}
 	state := &ServerState{Client: f.ClientID, Path: f.Path, Server: name, Guarded: isGuarded(s) || isRelay(s), Reason: reason}
 	if reason != "" {
@@ -411,6 +439,14 @@ func rewriteJSON(f discovery.MCPConfigFile, data []byte, apply change) ([]byte, 
 				return data, nil, err
 			}
 			commandSpan := spans[next.CommandKey]
+			if next.Argv {
+				argv, err := json.Marshal(append([]string{next.Command}, next.Args...))
+				if err != nil {
+					return data, nil, err
+				}
+				edits = append(edits, edit{commandSpan.ValueStart, commandSpan.End, argv})
+				continue
+			}
 			if argSpan, ok := spans["args"]; ok {
 				edits = append(edits, edit{commandSpan.ValueStart, commandSpan.End, command}, edit{argSpan.ValueStart, argSpan.End, args})
 			} else {

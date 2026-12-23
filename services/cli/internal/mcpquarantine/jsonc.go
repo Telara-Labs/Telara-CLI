@@ -28,152 +28,8 @@ type jsoncObject struct {
 	close   int
 }
 
-func jsoncClean(data []byte) ([]byte, []byte, error) {
-	clean := append([]byte(nil), data...)
-	inString, escaped := false, false
-	for i := 0; i < len(data); i++ {
-		c := data[i]
-		if inString {
-			if escaped {
-				escaped = false
-			} else if c == '\\' {
-				escaped = true
-			} else if c == '"' {
-				inString = false
-			}
-			continue
-		}
-		if c == '"' {
-			inString = true
-			continue
-		}
-		if c != '/' || i+1 >= len(data) {
-			continue
-		}
-		if data[i+1] == '/' {
-			clean[i] = ' '
-			i++
-			clean[i] = ' '
-			for i+1 < len(data) && data[i+1] != '\n' && data[i+1] != '\r' {
-				i++
-				clean[i] = ' '
-			}
-		} else if data[i+1] == '*' {
-			clean[i] = ' '
-			i++
-			clean[i] = ' '
-			closed := false
-			for i+1 < len(data) {
-				i++
-				if data[i] == '*' && data[i+1] == '/' {
-					clean[i] = ' '
-					i++
-					clean[i] = ' '
-					closed = true
-					break
-				}
-				if data[i] != '\n' && data[i] != '\r' {
-					clean[i] = ' '
-				}
-			}
-			if !closed {
-				return nil, nil, fmt.Errorf("unterminated JSONC comment")
-			}
-		}
-	}
-	normalized := append([]byte(nil), clean...)
-	inString, escaped = false, false
-	for i, c := range clean {
-		if inString {
-			if escaped {
-				escaped = false
-			} else if c == '\\' {
-				escaped = true
-			} else if c == '"' {
-				inString = false
-			}
-			continue
-		}
-		if c == '"' {
-			inString = true
-			continue
-		}
-		if c == ',' {
-			j := i + 1
-			for j < len(clean) && isJSONSpace(clean[j]) {
-				j++
-			}
-			if j < len(clean) && (clean[j] == '}' || clean[j] == ']') {
-				normalized[i] = ' '
-			}
-		}
-	}
-	if !json.Valid(normalized) {
-		return nil, nil, fmt.Errorf("invalid JSONC")
-	}
-	decoder := json.NewDecoder(bytes.NewReader(normalized))
-	decoder.UseNumber()
-	if err := jsoncValidateValue(decoder, 0); err != nil {
-		return nil, nil, fmt.Errorf("invalid JSONC: %w", err)
-	}
-	return clean, normalized, nil
-}
-
-// Walk every value, including objects inside arrays, so an ambiguous entry or
-// unrelated setting is never silently interpreted with last-key-wins behavior.
-// Refuse extremely deep documents rather than risking stack exhaustion.
-func jsoncValidateValue(decoder *json.Decoder, depth int) error {
-	if depth > 512 {
-		return fmt.Errorf("nesting exceeds 512 levels")
-	}
-	token, err := decoder.Token()
-	if err != nil {
-		return err
-	}
-	delim, ok := token.(json.Delim)
-	if !ok {
-		return nil
-	}
-	switch delim {
-	case '{':
-		seen := make(map[string]bool)
-		for decoder.More() {
-			keyToken, err := decoder.Token()
-			if err != nil {
-				return err
-			}
-			key, ok := keyToken.(string)
-			if !ok {
-				return fmt.Errorf("object key is not a string")
-			}
-			if seen[key] {
-				return fmt.Errorf("duplicate object key %q", key)
-			}
-			seen[key] = true
-			if err := jsoncValidateValue(decoder, depth+1); err != nil {
-				return err
-			}
-		}
-		end, err := decoder.Token()
-		if err != nil || end != json.Delim('}') {
-			return fmt.Errorf("invalid object close")
-		}
-	case '[':
-		for decoder.More() {
-			if err := jsoncValidateValue(decoder, depth+1); err != nil {
-				return err
-			}
-		}
-		end, err := decoder.Token()
-		if err != nil || end != json.Delim(']') {
-			return fmt.Errorf("invalid array close")
-		}
-	default:
-		return fmt.Errorf("unexpected delimiter %q", delim)
-	}
-	return nil
-}
 func isJSONSpace(c byte) bool { return c == ' ' || c == '\n' || c == '\r' || c == '\t' }
+
 func jsoncParseObject(data []byte, base int) (jsoncObject, error) {
 	d := json.NewDecoder(bytes.NewReader(data))
 	tok, err := d.Token()
@@ -233,7 +89,7 @@ func jsoncParseObject(data []byte, base int) (jsoncObject, error) {
 	return o, nil
 }
 func jsoncFindObject(data []byte, key string) ([]byte, []byte, jsoncObject, error) {
-	clean, norm, err := jsoncClean(data)
+	clean, norm, err := discovery.CleanJSONC(data)
 	if err != nil {
 		return nil, nil, jsoncObject{}, err
 	}
@@ -287,7 +143,7 @@ func jsoncRemove(data, clean []byte, o jsoncObject, idx int) []byte {
 func jsoncInsert(data, clean []byte, o jsoncObject, member string) ([]byte, error) {
 	// The preserved member is independently validated; it cannot inject an
 	// unrelated object key or invalid syntax through a damaged record.
-	_, norm, err := jsoncClean([]byte("{" + member + "}"))
+	_, norm, err := discovery.CleanJSONC([]byte("{" + member + "}"))
 	if err != nil {
 		return nil, err
 	}
@@ -309,7 +165,7 @@ func jsoncInsert(data, clean []byte, o jsoncObject, member string) ([]byte, erro
 	out := append([]byte(nil), data[:o.close]...)
 	out = append(out, insertion...)
 	out = append(out, data[o.close:]...)
-	if _, _, err = jsoncClean(out); err != nil {
+	if _, _, err = discovery.CleanJSONC(out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -338,7 +194,7 @@ func quarantineJSONC(home string, f discovery.MCPConfigFile, data []byte, blocke
 		}
 		m := obj.members[index]
 		updated := jsoncRemove(data, clean, obj, index)
-		if _, _, err := jsoncClean(updated); err != nil {
+		if _, _, err := discovery.CleanJSONC(updated); err != nil {
 			return actions, fmt.Errorf("%s: refusing invalid JSONC edit: %w", f.Path, err)
 		}
 		rec := Record{Server: name, Key: m.key, ClientID: f.ClientID, Path: f.Path, ItemsKey: f.ItemsKey, Entry: m.value, JSONCMember: string(data[m.start:m.end]), Project: f.Project, QuarantinedAt: now.UTC()}
@@ -370,7 +226,7 @@ func reinstateJSONC(rec Record, recPath string) (*Action, error) {
 			return act, nil
 		}
 	}
-	_, saved, err := jsoncClean([]byte("{" + rec.JSONCMember + "}"))
+	_, saved, err := discovery.CleanJSONC([]byte("{" + rec.JSONCMember + "}"))
 	if err != nil {
 		return nil, fmt.Errorf("invalid JSONC quarantine record %s: %w", recPath, err)
 	}
