@@ -68,7 +68,7 @@ func TestDbConnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := clientCommand(context.Background(), e, r.Engine, testDBToken, "", nil)
-	want := []string{"psql", "-h", "pg.acme.test", "-p", "5432", "-U", "telara", "-d", "app@orders"}
+	want := []string{"psql", "-h", "pg.acme.test", "-p", "5432", "-U", "telara", "-d", "dbname='app@orders'"}
 	if !slices.Equal(cmd.Args, want) {
 		t.Fatalf("args = %v", cmd.Args)
 	}
@@ -87,6 +87,26 @@ func TestDbURL(t *testing.T) {
 	}
 	if e.Host != "pg.acme.test" || e.Port != 5432 || e.Database != "app@orders" || e.User != "telara" {
 		t.Fatalf("endpoint = %+v", e)
+	}
+}
+
+func TestDbConnect_PostgresKeepsTheSelectedDatabaseAndHost(t *testing.T) {
+	routing := []string{"PGHOSTADDR=192.0.2.4", "PGSERVICE=local", "PGSERVICEFILE=/fixture/services.conf"}
+	environ := append(slices.Clone(routing), "LANG=C")
+	cmd := clientCommand(context.Background(), dbEndpoint{
+		Host: "db.example.invalid", Port: 5432, User: "telara", Database: `North's Finance = a\b`, Binary: "psql",
+	}, "postgres", testDBToken, "", environ)
+	want := []string{"psql", "-h", "db.example.invalid", "-p", "5432", "-U", "telara", "-d", `dbname='North\'s Finance = a\\b'`}
+	if !slices.Equal(cmd.Args, want) {
+		t.Fatalf("args = %v", cmd.Args)
+	}
+	for _, entry := range routing {
+		if slices.Contains(cmd.Env, entry) || !slices.Contains(environ, entry) {
+			t.Fatalf("routing setting %q must be removed only from the client environment", entry)
+		}
+	}
+	if !slices.Contains(cmd.Env, "LANG=C") || !slices.Contains(cmd.Env, "PGSSLMODE=verify-full") {
+		t.Fatal("the PostgreSQL client lacks its locale or TLS verification setting")
 	}
 }
 

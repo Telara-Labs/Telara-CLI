@@ -1,13 +1,50 @@
 package cmd
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/capture/listeners"
 )
+
+func TestLaunchCommand_PostgresKeepsLiteralNameAndLocalEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	binary := "psql"
+	if runtime.GOOS == "windows" {
+		binary += ".exe"
+	}
+	if err := os.WriteFile(filepath.Join(dir, binary), nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	t.Setenv("PGHOSTADDR", "192.0.2.4")
+	t.Setenv("PGSERVICE", "local")
+	t.Setenv("PGSERVICEFILE", "/fixture/services.conf")
+	t.Setenv("LANG", "C")
+	cmd, err := launchCommand(context.Background(), connectorResource{Engine: "postgres"}, "127.0.0.1:5643", `Finance {port} = North's\audit`, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"psql", `host=127.0.0.1 port=5643 user=telara sslmode=disable dbname='Finance {port} = North\'s\\audit'`}
+	if !slices.Equal(cmd.Args, want) {
+		t.Fatalf("args = %v", cmd.Args)
+	}
+	for _, entry := range cmd.Env {
+		name, _, _ := strings.Cut(entry, "=")
+		switch strings.ToUpper(name) {
+		case "PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE":
+			t.Fatalf("inherited routing setting %s reached the PostgreSQL client", name)
+		}
+	}
+	if !slices.Contains(cmd.Env, "LANG=C") {
+		t.Fatal("the PostgreSQL client lacks its locale")
+	}
+}
 
 func TestConnectTargets(t *testing.T) {
 	token := func() (string, error) { return testDBToken, nil }

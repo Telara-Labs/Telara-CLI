@@ -278,13 +278,15 @@ func launchCommand(ctx context.Context, r connectorResource, local, database str
 	if err != nil {
 		return nil, err
 	}
+	builtInPostgres := len(args) == 0 && r.Engine == "postgres"
 	if len(args) == 0 {
 		switch r.Engine {
 		case "postgres":
-			args = []string{"psql", "host={host} port={port} user=telara sslmode=disable"}
+			conninfo := "host=" + host + " port=" + port + " user=telara sslmode=disable"
 			if database != "" {
-				args[1] += " dbname=" + database
+				conninfo += " " + postgresDatabaseOption(database)
 			}
+			args = []string{"psql", conninfo}
 		case "mysql":
 			args = []string{"mysql", "--host={host}", "--port={port}", "--user=telara", "--protocol=TCP", "--ssl-mode=DISABLED"}
 			if database != "" {
@@ -296,15 +298,21 @@ func launchCommand(ctx context.Context, r connectorResource, local, database str
 			return nil, fmt.Errorf("--launch needs the client command after --, for example: telara connect %s --launch -- curl {url}", r.Name)
 		}
 	}
-	fill := strings.NewReplacer("{host}", host, "{port}", port, "{url}", "http://"+local)
-	filled := make([]string, len(args))
-	for i, a := range args {
-		filled[i] = fill.Replace(a)
+	filled := args
+	if !builtInPostgres {
+		fill := strings.NewReplacer("{host}", host, "{port}", port, "{url}", "http://"+local)
+		filled = make([]string, len(args))
+		for i, a := range args {
+			filled[i] = fill.Replace(a)
+		}
 	}
 	if _, err := exec.LookPath(filled[0]); err != nil {
 		return nil, fmt.Errorf("%s is not installed or not on PATH", filled[0])
 	}
 	cmd := exec.CommandContext(ctx, filled[0], filled[1:]...)
+	if builtInPostgres {
+		cmd.Env = stripPostgresRoutingEnvironment(os.Environ())
+	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return cmd, nil
 }

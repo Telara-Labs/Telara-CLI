@@ -145,16 +145,34 @@ func endpointOf(r connectorResource, host, database string) (dbEndpoint, error) 
 	return dbEndpoint{Host: host, Database: database, User: dbUser, Binary: binary, Port: r.Port}, nil
 }
 
+func postgresDatabaseOption(name string) string {
+	return "dbname='" + strings.NewReplacer(`\`, `\\`, "'", `\'`).Replace(name) + "'"
+}
+
+func stripPostgresRoutingEnvironment(environ []string) []string {
+	return slices.DeleteFunc(environ, func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		switch strings.ToUpper(name) {
+		case "PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE":
+			return true
+		default:
+			return false
+		}
+	})
+}
+
 func clientCommand(ctx context.Context, e dbEndpoint, engine, token, caFile string, environ []string) *exec.Cmd {
 	port := strconv.Itoa(e.Port)
+	environ = slices.Clone(environ)
 	var args, extra []string
 	switch engine {
 	case "postgres":
 		if caFile == "" {
 			caFile = "system"
 		}
-		args = []string{"-h", e.Host, "-p", port, "-U", e.User, "-d", e.Database}
+		args = []string{"-h", e.Host, "-p", port, "-U", e.User, "-d", postgresDatabaseOption(e.Database)}
 		extra = []string{"PGPASSWORD=" + token, "PGSSLMODE=verify-full", "PGSSLROOTCERT=" + caFile, "PGPASSFILE=" + os.DevNull, "PGAPPNAME=telara"}
+		environ = stripPostgresRoutingEnvironment(environ)
 	case "mysql":
 		args = []string{"--host=" + e.Host, "--port=" + port, "--user=" + e.User, "--protocol=TCP", "--ssl-mode=VERIFY_IDENTITY", "--enable-cleartext-plugin"}
 		if caFile != "" {
@@ -164,7 +182,7 @@ func clientCommand(ctx context.Context, e dbEndpoint, engine, token, caFile stri
 		extra = []string{"MYSQL_PWD=" + token, "MYSQL_HISTFILE=" + os.DevNull}
 	}
 	cmd := exec.CommandContext(ctx, e.Binary, args...)
-	cmd.Env = append(slices.Clone(environ), extra...)
+	cmd.Env = append(environ, extra...)
 	return cmd
 }
 
