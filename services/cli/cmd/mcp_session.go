@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spiffe/go-spiffe/v2/svid/jwtsvid"
+	"github.com/spiffe/go-spiffe/v2/workloadapi"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/api"
 )
 
@@ -36,6 +38,11 @@ One token source is required:
   --token-file PATH    read the token from a file (trimmed). This also covers
                        AWS and Azure web identity and Kubernetes projected tokens
   --token-stdin        read the token from stdin
+  --spiffe-socket ADDR request a JWT-SVID from the SPIFFE Workload API
+
+With --renew-file PATH the session is written to PATH (mode 0600) and renewed
+before it expires until the command is stopped. A token from --token-stdin
+cannot be read again and is not renewed.
 
 --audience is required and must start with telara: (the tenant audience a
 workload trust shows, for example telara:<tenant_id>). Nothing is stored.`,
@@ -51,6 +58,8 @@ func init() {
 	mcpSessionCmd.Flags().String("azure-client-id", "", "Client ID of a user assigned Azure managed identity")
 	mcpSessionCmd.Flags().String("token-file", "", "Read the workload token from this file")
 	mcpSessionCmd.Flags().Bool("token-stdin", false, "Read the workload token from stdin")
+	mcpSessionCmd.Flags().String("spiffe-socket", "", "SPIFFE Workload API address, for example unix:///run/spire/agent.sock")
+	mcpSessionCmd.Flags().String("renew-file", "", "Keep the session in this file and renew it before it expires")
 }
 
 func runMCPSession(cmd *cobra.Command, _ []string) error {
@@ -64,18 +73,23 @@ func runMCPSession(cmd *cobra.Command, _ []string) error {
 	gcpMetadata, _ := cmd.Flags().GetBool("gcp-metadata")
 	azureIdentity, _ := cmd.Flags().GetBool("azure-identity")
 	azureClientID, _ := cmd.Flags().GetString("azure-client-id")
+	spiffeSocket, _ := cmd.Flags().GetString("spiffe-socket")
+	renewFile, _ := cmd.Flags().GetString("renew-file")
 
 	if !strings.HasPrefix(audience, "telara:") {
 		return errors.New("--audience must start with telara:")
 	}
 	sources := 0
-	for _, chosen := range []bool{githubActions, gcpMetadata, azureIdentity, tokenFile != "", tokenStdin} {
+	for _, chosen := range []bool{githubActions, gcpMetadata, azureIdentity, tokenFile != "", tokenStdin, spiffeSocket != ""} {
 		if chosen {
 			sources++
 		}
 	}
 	if sources != 1 {
-		return errors.New("exactly one token source is required: --github-actions, --gcp-metadata, --azure-identity, --token-file PATH, or --token-stdin")
+		return errors.New("exactly one token source is required: --github-actions, --gcp-metadata, --azure-identity, --spiffe-socket ADDR, --token-file PATH, or --token-stdin")
+	}
+	if renewFile != "" && tokenStdin {
+		return errors.New("--renew-file cannot renew a --token-stdin token; use a source that can be read again")
 	}
 	if azureClientID != "" && !azureIdentity {
 		return errors.New("--azure-client-id needs --azure-identity")
@@ -86,33 +100,43 @@ func runMCPSession(cmd *cobra.Command, _ []string) error {
 		ctx = context.Background()
 	}
 
-	var token string
-	var err error
-	switch {
-	case githubActions:
-		requestURL := os.Getenv("ACTIONS_ID_TOKEN_REQUEST_URL")
-		requestToken := os.Getenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
-		if requestURL == "" || requestToken == "" {
-			return errors.New("--github-actions needs permissions: id-token: write in the workflow")
+	read := func(ctx context.Context) (token string, err error) {
+		switch {
+		case githubActions:
+			requestURL := os.Getenv("ACTIONS_ID_TOKEN_REQUEST_URL")
+			requestToken := os.Getenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
+			if requestURL == "" || requestToken == "" {
+				return "", errors.New("--github-actions needs permissions: id-token: write in the workflow")
+			}
+			token, err = fetchGitHubActionsToken(ctx, requestURL, requestToken, audience, &http.Client{Timeout: 30 * time.Second})
+		case gcpMetadata:
+			token, err = fetchGCPIdentityToken(ctx, gcpMetadataURL, audience, &http.Client{Timeout: 30 * time.Second})
+		case azureIdentity:
+			token, err = fetchAzureIdentityToken(ctx, azureMetadataURL, audience, azureClientID, &http.Client{Timeout: 30 * time.Second})
+		case tokenFile != "":
+			token, err = readWorkloadTokenFile(tokenFile)
+		case tokenStdin:
+			token, err = readWorkloadTokenStdin(cmd.InOrStdin())
+		case spiffeSocket != "":
+			token, err = fetchSPIFFEToken(ctx, spiffeSocket, audience)
 		}
-		token, err = fetchGitHubActionsToken(ctx, requestURL, requestToken, audience, &http.Client{Timeout: 30 * time.Second})
-	case gcpMetadata:
-		token, err = fetchGCPIdentityToken(ctx, gcpMetadataURL, audience, &http.Client{Timeout: 30 * time.Second})
-	case azureIdentity:
-		token, err = fetchAzureIdentityToken(ctx, azureMetadataURL, audience, azureClientID, &http.Client{Timeout: 30 * time.Second})
-	case tokenFile != "":
-		token, err = readWorkloadTokenFile(tokenFile)
-	case tokenStdin:
-		token, err = readWorkloadTokenStdin(cmd.InOrStdin())
+		if err == nil && token == "" {
+			err = errors.New("workload token is empty")
+		}
+		return token, err
 	}
-	if err != nil {
-		return err
+	exchange := func(ctx context.Context) (*api.MCPSession, error) {
+		token, err := read(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return api.NewClient(prefs.APIURL, token).ExchangeWorkloadToken(ctx)
 	}
-	if token == "" {
-		return errors.New("workload token is empty")
+	if renewFile != "" {
+		return renewWorkloadSession(ctx, renewFile, exchange, waitFor)
 	}
 
-	session, err := api.NewClient(prefs.APIURL, token).ExchangeWorkloadToken(ctx)
+	session, err := exchange(ctx)
 	if err != nil {
 		return err
 	}
@@ -122,6 +146,62 @@ func runMCPSession(cmd *cobra.Command, _ []string) error {
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), string(out))
 	return nil
+}
+
+func renewDelay(expiresAt int64, now time.Time) (time.Duration, error) {
+	left := time.Unix(expiresAt, 0).Sub(now)
+	if left < time.Minute {
+		return 0, fmt.Errorf("the session expires in under a minute and cannot be renewed in time")
+	}
+	return left * 4 / 5, nil
+}
+
+func waitFor(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func renewWorkloadSession(ctx context.Context, path string, exchange func(context.Context) (*api.MCPSession, error), wait func(context.Context, time.Duration) error) error {
+	for {
+		session, err := exchange(ctx)
+		if err != nil {
+			return err
+		}
+		out, err := json.Marshal(session)
+		if err != nil {
+			return fmt.Errorf("encode session: %w", err)
+		}
+		next := path + ".next"
+		if err := os.WriteFile(next, out, 0o600); err != nil {
+			return fmt.Errorf("write --renew-file: %w", err)
+		}
+		if err := os.Rename(next, path); err != nil {
+			return fmt.Errorf("replace --renew-file: %w", err)
+		}
+		delay, err := renewDelay(session.ExpiresAt, time.Now())
+		if err != nil {
+			return err
+		}
+		if err := wait(ctx, delay); err != nil {
+			return nil
+		}
+	}
+}
+
+func fetchSPIFFEToken(ctx context.Context, address, audience string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	svid, err := workloadapi.FetchJWTSVID(ctx, jwtsvid.Params{Audience: audience}, workloadapi.WithAddr(address))
+	if err != nil {
+		return "", fmt.Errorf("request SPIFFE workload token from %s: %w", address, err)
+	}
+	return svid.Marshal(), nil
 }
 
 func readWorkloadTokenFile(path string) (string, error) {

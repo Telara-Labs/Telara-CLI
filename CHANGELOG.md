@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `telara mcp session` takes a SPIFFE Workload API socket (`--spiffe-socket`) and can keep a session file renewed (`--renew-file`).
+
 - Windows reads managed capture settings from `HKLM\SOFTWARE\Policies\Telara\Capture`.
 
 - Transparent capture settings can be set by your device management tool. On macOS deliver a configuration profile for the `dev.telara.capture` domain, on Linux write `/etc/telara/managed-transparent.json` owned by root. These values win over the organization profile and over `telara capture transparent`, unknown keys are refused, and a file another user can write is refused (TENG-4306).

@@ -11,10 +11,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/api"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/config"
 )
 
@@ -27,6 +29,8 @@ func sessionTestCmd(stdin string) (*cobra.Command, *bytes.Buffer) {
 	cmd.Flags().Bool("gcp-metadata", false, "")
 	cmd.Flags().Bool("azure-identity", false, "")
 	cmd.Flags().String("azure-client-id", "", "")
+	cmd.Flags().String("spiffe-socket", "", "")
+	cmd.Flags().String("renew-file", "", "")
 	cmd.SetIn(strings.NewReader(stdin))
 	out := &bytes.Buffer{}
 	cmd.SetOut(out)
@@ -187,4 +191,26 @@ func TestMCPSession_MetadataIdentitySources(t *testing.T) {
 
 	_, err = fetchAzureIdentityToken(ctx, server.URL+"/azure", "telara:t1", "", server.Client())
 	require.ErrorContains(t, err, "403")
+}
+
+func TestMCPSession_RenewalIsScheduledFromExpiry(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session.json")
+	calls := 0
+	var delays []time.Duration
+	err := renewWorkloadSession(context.Background(), path, func(context.Context) (*api.MCPSession, error) {
+		calls++
+		return &api.MCPSession{SessionToken: "t", ExpiresAt: time.Now().Add(10 * time.Minute).Unix()}, nil
+	}, func(_ context.Context, delay time.Duration) error {
+		delays = append(delays, delay)
+		if len(delays) == 2 {
+			return context.Canceled
+		}
+		return nil
+	})
+	if err != nil || calls != 2 || delays[0] < 7*time.Minute || delays[0] > 8*time.Minute {
+		t.Fatalf("err %v calls %d delays %v", err, calls, delays)
+	}
+	if _, err := renewDelay(time.Now().Add(time.Second).Unix(), time.Now()); err == nil {
+		t.Fatal("a session about to expire was scheduled")
+	}
 }
