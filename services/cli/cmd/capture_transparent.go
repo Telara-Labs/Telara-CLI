@@ -67,10 +67,15 @@ func runCaptureTransparent(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	managed, err := managedTransparent()
+	organization, err := managedTransparent()
 	if err != nil {
 		return err
 	}
+	device, err := capture.ReadDeviceTransparent()
+	if err != nil {
+		return err
+	}
+	managed := capture.OverlayTransparent(organization, device)
 	if cmd.Flags().NFlag() > 0 {
 		next := capture.TransparentSettings{}
 		if local != nil {

@@ -7,7 +7,9 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 )
@@ -134,6 +136,107 @@ func TransparentPath() (string, error) {
 		return "", err
 	}
 	return filepath.Join(filepath.Dir(state), "transparent.json"), nil
+}
+
+const deviceTransparentPreferences = "/Library/Managed Preferences/dev.telara.capture.plist"
+
+const deviceTransparentFile = "/etc/telara/managed-transparent.json"
+
+func DeviceTransparentPath(goos string) string {
+	switch goos {
+	case "darwin":
+		return deviceTransparentPreferences
+	case "linux":
+		return deviceTransparentFile
+	}
+	return ""
+}
+
+func ReadDeviceTransparent() (*TransparentSettings, error) {
+	path := DeviceTransparentPath(runtime.GOOS)
+	if path == "" {
+		return nil, nil
+	}
+	return readDeviceTransparent(path, deviceFileTrusted, plistToJSON)
+}
+
+func deviceFileTrusted(info os.FileInfo) error {
+	owner, ok := fileOwnerUID(info)
+	if !ok || owner != 0 {
+		return errors.New("is not owned by root")
+	}
+	if info.Mode().Perm()&0o022 != 0 {
+		return errors.New("is writable by others")
+	}
+	return nil
+}
+
+func plistToJSON(path string) ([]byte, error) {
+	return exec.Command("/usr/bin/plutil", "-convert", "json", "-o", "-", path).Output()
+}
+
+func readDeviceTransparent(path string, trusted func(os.FileInfo) error, convert func(string) ([]byte, error)) (*TransparentSettings, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("managed device settings: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("managed device settings %s is not a regular file", path)
+	}
+	if err := trusted(info); err != nil {
+		return nil, fmt.Errorf("managed device settings %s %w", path, err)
+	}
+	var body []byte
+	if strings.HasSuffix(path, ".plist") {
+		body, err = convert(path)
+	} else {
+		body, err = os.ReadFile(path)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("managed device settings %s cannot be read: %w", path, err)
+	}
+	var s TransparentSettings
+	dec := json.NewDecoder(strings.NewReader(string(body)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&s); err != nil {
+		return nil, fmt.Errorf("managed device settings %s has a key or value that is not documented: %w", path, err)
+	}
+	return &s, s.Validate(nil)
+}
+
+func OverlayTransparent(organization, device *TransparentSettings) *TransparentSettings {
+	if device == nil {
+		return organization
+	}
+	if organization == nil {
+		return device
+	}
+	out := *organization
+	if device.Enforce != nil {
+		out.Enforce = device.Enforce
+	}
+	if device.Fail != "" {
+		out.Fail = device.Fail
+	}
+	if device.AllowQUIC != nil {
+		out.AllowQUIC = device.AllowQUIC
+	}
+	if device.InterceptLocalhost != nil {
+		out.InterceptLocalhost = device.InterceptLocalhost
+	}
+	if device.SyntheticIPv4CIDR != "" {
+		out.SyntheticIPv4CIDR = device.SyntheticIPv4CIDR
+	}
+	if device.SyntheticIPv6CIDR != "" {
+		out.SyntheticIPv6CIDR = device.SyntheticIPv6CIDR
+	}
+	if device.RuntimeCAEnv != "" {
+		out.RuntimeCAEnv = device.RuntimeCAEnv
+	}
+	return &out
 }
 
 func ReadLocalTransparent(path string) (*TransparentSettings, error) {

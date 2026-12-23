@@ -55,15 +55,16 @@ type Proxy struct {
 	ReportUpload    func([]discovery.DiscoveryReport) error
 	// Intercept terminates TLS for a CONNECT host on its list. A nil value
 	// leaves the tunnel untouched.
-	Intercept        *tlsterm.Terminator
-	PromptOrigin     http.RoundTripper
-	prompts          promptDeclarations
-	passThrough      passThroughSet
-	modelRoutes      modelRouteSet
-	rules            ruleState
-	LocalTransparent *TransparentSettings
-	uncovered        map[UnclassifiedCase]bool
-	PrivateTunnels   bool
+	Intercept         *tlsterm.Terminator
+	PromptOrigin      http.RoundTripper
+	prompts           promptDeclarations
+	passThrough       passThroughSet
+	modelRoutes       modelRouteSet
+	rules             ruleState
+	LocalTransparent  *TransparentSettings
+	DeviceTransparent *TransparentSettings
+	uncovered         map[UnclassifiedCase]bool
+	PrivateTunnels    bool
 	// TrustRoots is the device trust store. It is used when the profile asks
 	// for a trust check. The root is selected by ca_serial.
 	TrustRoots func() ([]*x509.Certificate, error)
@@ -380,7 +381,7 @@ func (p *Proxy) reachable() bool {
 }
 
 func (p *Proxy) transparentSettings() EffectiveTransparent {
-	return Effective(p.profile().Transparent, p.LocalTransparent)
+	return Effective(OverlayTransparent(p.profile().Transparent, p.DeviceTransparent), p.LocalTransparent)
 }
 
 func (p *Proxy) pinnedFallback(ctx context.Context, host string) bool {

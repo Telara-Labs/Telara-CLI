@@ -375,6 +375,9 @@ func runProxy(ctx context.Context, updates <-chan ProfileUpdate, cfg LaptopConfi
 	if proxy.LocalTransparent, err = ReadLocalTransparent(transparentPath); err != nil {
 		return fmt.Errorf("capture transparent settings: %w", err)
 	}
+	if proxy.DeviceTransparent, err = ReadDeviceTransparent(); err != nil {
+		return err
+	}
 	rulesPath, err := RulesPath()
 	if err != nil {
 		return err

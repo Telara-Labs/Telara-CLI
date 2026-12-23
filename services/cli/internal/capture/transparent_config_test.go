@@ -3,6 +3,7 @@ package capture
 import (
 	"net/http"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -41,4 +42,36 @@ func TestFailClosedBlocksWhenServerGone(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, status)
 	assert.Contains(t, body, "cannot reach Telara")
 	assert.Zero(t, dialed.Load())
+}
+
+func TestManagedDeviceSettingsOverrideAndRefuse(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "managed-transparent.json")
+	trusted := func(os.FileInfo) error { return nil }
+	write := func(body string) {
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write(`{"fail":"closed","allow_quic":false}`)
+	device, err := readDeviceTransparent(path, trusted, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	quic := true
+	got := Effective(OverlayTransparent(&TransparentSettings{Fail: FailOpenMode, AllowQUIC: &quic}, device), &TransparentSettings{Fail: FailOpenMode})
+	if got.Fail != FailClosedMode || got.AllowQUIC || got.Source["fail"] != "managed" {
+		t.Fatalf("device settings did not win: %+v", got)
+	}
+
+	write(`{"surprise":true}`)
+	if _, err := readDeviceTransparent(path, trusted, nil); err == nil {
+		t.Fatal("unknown key accepted")
+	}
+	if _, err := readDeviceTransparent(path, deviceFileTrusted, nil); err == nil && os.Getuid() != 0 {
+		t.Fatal("a file owned by a user was accepted")
+	}
+	if missing, err := readDeviceTransparent(path+".absent", trusted, nil); err != nil || missing != nil {
+		t.Fatalf("absent file: %v %v", missing, err)
+	}
 }
