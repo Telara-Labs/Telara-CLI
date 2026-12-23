@@ -30,7 +30,11 @@ One token source is required:
 
   --github-actions     request a token from the GitHub Actions runner
                        (the job needs permissions: id-token: write)
-  --token-file PATH    read the token from a file (trimmed)
+  --gcp-metadata       request an identity token from the Google metadata server
+  --azure-identity     request a managed identity token from the Azure metadata
+                       service (add --azure-client-id for a user assigned one)
+  --token-file PATH    read the token from a file (trimmed). This also covers
+                       AWS and Azure web identity and Kubernetes projected tokens
   --token-stdin        read the token from stdin
 
 --audience is required and must start with telara: (the tenant audience a
@@ -42,6 +46,9 @@ workload trust shows, for example telara:<tenant_id>). Nothing is stored.`,
 func init() {
 	mcpSessionCmd.Flags().String("audience", "", "Workload audience to request, must start with telara:")
 	mcpSessionCmd.Flags().Bool("github-actions", false, "Request the token from the GitHub Actions runner")
+	mcpSessionCmd.Flags().Bool("gcp-metadata", false, "Request the token from the Google metadata server")
+	mcpSessionCmd.Flags().Bool("azure-identity", false, "Request a managed identity token from Azure")
+	mcpSessionCmd.Flags().String("azure-client-id", "", "Client ID of a user assigned Azure managed identity")
 	mcpSessionCmd.Flags().String("token-file", "", "Read the workload token from this file")
 	mcpSessionCmd.Flags().Bool("token-stdin", false, "Read the workload token from stdin")
 }
@@ -54,18 +61,24 @@ func runMCPSession(cmd *cobra.Command, _ []string) error {
 	githubActions, _ := cmd.Flags().GetBool("github-actions")
 	tokenFile, _ := cmd.Flags().GetString("token-file")
 	tokenStdin, _ := cmd.Flags().GetBool("token-stdin")
+	gcpMetadata, _ := cmd.Flags().GetBool("gcp-metadata")
+	azureIdentity, _ := cmd.Flags().GetBool("azure-identity")
+	azureClientID, _ := cmd.Flags().GetString("azure-client-id")
 
 	if !strings.HasPrefix(audience, "telara:") {
 		return errors.New("--audience must start with telara:")
 	}
 	sources := 0
-	for _, chosen := range []bool{githubActions, tokenFile != "", tokenStdin} {
+	for _, chosen := range []bool{githubActions, gcpMetadata, azureIdentity, tokenFile != "", tokenStdin} {
 		if chosen {
 			sources++
 		}
 	}
 	if sources != 1 {
-		return errors.New("exactly one token source is required: --github-actions, --token-file PATH, or --token-stdin")
+		return errors.New("exactly one token source is required: --github-actions, --gcp-metadata, --azure-identity, --token-file PATH, or --token-stdin")
+	}
+	if azureClientID != "" && !azureIdentity {
+		return errors.New("--azure-client-id needs --azure-identity")
 	}
 
 	ctx := cmd.Context()
@@ -83,6 +96,10 @@ func runMCPSession(cmd *cobra.Command, _ []string) error {
 			return errors.New("--github-actions needs permissions: id-token: write in the workflow")
 		}
 		token, err = fetchGitHubActionsToken(ctx, requestURL, requestToken, audience, &http.Client{Timeout: 30 * time.Second})
+	case gcpMetadata:
+		token, err = fetchGCPIdentityToken(ctx, gcpMetadataURL, audience, &http.Client{Timeout: 30 * time.Second})
+	case azureIdentity:
+		token, err = fetchAzureIdentityToken(ctx, azureMetadataURL, audience, azureClientID, &http.Client{Timeout: 30 * time.Second})
 	case tokenFile != "":
 		token, err = readWorkloadTokenFile(tokenFile)
 	case tokenStdin:
@@ -164,4 +181,63 @@ func fetchGitHubActionsToken(ctx context.Context, requestURL, requestToken, audi
 		return "", errors.New("token response carried no value")
 	}
 	return decoded.Value, nil
+}
+
+var (
+	gcpMetadataURL   = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity"
+	azureMetadataURL = "http://169.254.169.254/metadata/identity/oauth2/token"
+)
+
+func fetchMetadataToken(ctx context.Context, source, requestURL string, query url.Values, header, value string, client *http.Client) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL+"?"+query.Encode(), nil)
+	if err != nil {
+		return nil, fmt.Errorf("create %s token request: %w", source, err)
+	}
+	req.Header.Set(header, value)
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("request %s workload token: %w", source, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20+1))
+	if err != nil {
+		return nil, fmt.Errorf("read %s token response: %w", source, err)
+	}
+	if len(body) > 1<<20 {
+		return nil, fmt.Errorf("%s token response is too large", source)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%s token request refused (%d)", source, resp.StatusCode)
+	}
+	return body, nil
+}
+
+func fetchGCPIdentityToken(ctx context.Context, requestURL, audience string, client *http.Client) (string, error) {
+	body, err := fetchMetadataToken(ctx, "Google", requestURL,
+		url.Values{"audience": {audience}, "format": {"full"}}, "Metadata-Flavor", "Google", client)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(body)), nil
+}
+
+func fetchAzureIdentityToken(ctx context.Context, requestURL, audience, clientID string, client *http.Client) (string, error) {
+	query := url.Values{"api-version": {"2018-02-01"}, "resource": {audience}}
+	if clientID != "" {
+		query.Set("client_id", clientID)
+	}
+	body, err := fetchMetadataToken(ctx, "Azure", requestURL, query, "Metadata", "true", client)
+	if err != nil {
+		return "", err
+	}
+	var decoded struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		return "", fmt.Errorf("decode Azure token response: %w", err)
+	}
+	if decoded.AccessToken == "" {
+		return "", errors.New("the Azure token response carried no access token")
+	}
+	return decoded.AccessToken, nil
 }

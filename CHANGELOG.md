@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `telara mcp session` can take its workload token from the Google metadata server (`--gcp-metadata`) or an Azure managed identity (`--azure-identity`), so no token file or long-lived key is needed there (TENG-4306).
 - The scan report says whether the local guard covers each MCP server, with the reason when it does not.
 
 - A network rule that forwards to a connector now reaches it over an authenticated TLS tunnel with your sign-in token, and is refused, never sent directly, when the connector is unknown, ambiguous or unreachable. Network rules that expired while offline keep their blocks and `telara capture status` says they are stale. (TENG-4306)

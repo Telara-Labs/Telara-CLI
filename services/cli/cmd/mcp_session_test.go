@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,8 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/config"
 )
 
@@ -21,6 +24,9 @@ func sessionTestCmd(stdin string) (*cobra.Command, *bytes.Buffer) {
 	cmd.Flags().Bool("github-actions", false, "")
 	cmd.Flags().String("token-file", "", "")
 	cmd.Flags().Bool("token-stdin", false, "")
+	cmd.Flags().Bool("gcp-metadata", false, "")
+	cmd.Flags().Bool("azure-identity", false, "")
+	cmd.Flags().String("azure-client-id", "", "")
 	cmd.SetIn(strings.NewReader(stdin))
 	out := &bytes.Buffer{}
 	cmd.SetOut(out)
@@ -155,4 +161,30 @@ func TestMCPSession_ExchangeEndToEnd(t *testing.T) {
 	if decoded.SessionToken != "sess-1" || decoded.ExpiresAt != 1796745600 {
 		t.Fatalf("decoded = %+v", decoded)
 	}
+}
+
+func TestMCPSession_MetadataIdentitySources(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/google" && r.Header.Get("Metadata-Flavor") == "Google" && r.URL.Query().Get("audience") == "telara:t1":
+			fmt.Fprint(w, "google-jwt\n")
+		case r.URL.Path == "/azure" && r.Header.Get("Metadata") == "true" && r.URL.Query().Get("resource") == "telara:t1" && r.URL.Query().Get("client_id") == "c1":
+			fmt.Fprint(w, `{"access_token":"azure-jwt"}`)
+		default:
+			w.WriteHeader(http.StatusForbidden)
+		}
+	}))
+	defer server.Close()
+	ctx := context.Background()
+
+	token, err := fetchGCPIdentityToken(ctx, server.URL+"/google", "telara:t1", server.Client())
+	require.NoError(t, err)
+	assert.Equal(t, "google-jwt", token)
+
+	token, err = fetchAzureIdentityToken(ctx, server.URL+"/azure", "telara:t1", "c1", server.Client())
+	require.NoError(t, err)
+	assert.Equal(t, "azure-jwt", token)
+
+	_, err = fetchAzureIdentityToken(ctx, server.URL+"/azure", "telara:t1", "", server.Client())
+	require.ErrorContains(t, err, "403")
 }
