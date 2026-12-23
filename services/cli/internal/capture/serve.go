@@ -32,17 +32,19 @@ type Proxy struct {
 	MCPKey string
 	// DeviceKey signs caller attestations for forwarded calls. Nil leaves
 	// forwarded calls unattested.
-	DeviceKey  *dpop.Key
-	Profile    func() Profile
-	ServiceUID int
-	Peer       func(net.Conn) (int, error)
-	Resolve    func(string) ([]net.IP, error)
-	Dial       func(context.Context, string, string) (net.Conn, error)
-	Reachable  func() bool
-	PolicyRoot func() (*x509.Certificate, error)
-	Now        func() time.Time
-	BypassPath string
-	Upload     func([]BypassRecord) error
+	DeviceKey      *dpop.Key
+	Profile        func() Profile
+	ServiceUID     int
+	Peer           func(net.Conn) (int, error)
+	Resolve        func(string) ([]net.IP, error)
+	Dial           func(context.Context, string, string) (net.Conn, error)
+	Reachable      func() bool
+	PolicyRoot     func() (*x509.Certificate, error)
+	PersonToken    func() (string, error)
+	ConnectorRoots *x509.CertPool
+	Now            func() time.Time
+	BypassPath     string
+	Upload         func([]BypassRecord) error
 	// Identity is the process that opened the connection. A known host is not
 	// recorded without it. Identify, when set, replaces it for the accepted
 	// connection.
@@ -190,7 +192,7 @@ func (p *Proxy) serveConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if decision.Action == netrule.ForwardToConnector {
-		p.refuseByRule(w, r, host, decision, noConnector(decision.ResourceName))
+		p.serveConnector(w, r, host, port, decision)
 		return
 	}
 	addr, err := DialTarget(host, port, p.profile().BlockedDestinations, p.Resolve)
@@ -243,7 +245,7 @@ func (p *Proxy) serveConnect(w http.ResponseWriter, r *http.Request) {
 			p.refuseByRule(w, r, host, decision, nil)
 			return
 		case decision.Action == netrule.ForwardToConnector:
-			p.refuseByRule(w, r, host, decision, noConnector(decision.ResourceName))
+			p.serveConnector(w, r, host, port, decision)
 			return
 		case decision.Action == netrule.Intercept && p.canIssueFor(host) && p.trustReady() == nil:
 			p.serveIntercept(w, r.WithContext(context.WithValue(r.Context(), ruleKey{}, decision.RuleID)), host, sight)
@@ -724,11 +726,14 @@ func (p *Proxy) serveIntercept(w http.ResponseWriter, r *http.Request, host stri
 		return
 	}
 	facts := p.flowFacts(r.Context(), host, 443)
-	if hello := p.ruleDecision(netrule.Hello, facts); hello.Action == netrule.Block {
+	hello := p.ruleDecision(netrule.Hello, facts)
+	if hello.Action == netrule.Block {
 		p.recordFrom(r.Context(), Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusForbidden, Rule: hello.RuleID})
 		return
 	}
 	defer p.trackFlow(facts, plain, client)()
+	forwards := p.newConnectorForwards(host, 443)
+	defer forwards.close()
 	listener := newOneConnListener(plain)
 	promptApps := p.promptAppsFor(r.Context(), host)
 	var hijacked atomic.Bool
@@ -753,6 +758,9 @@ func (p *Proxy) serveIntercept(w http.ResponseWriter, r *http.Request, host stri
 		if decision := p.ruleDecision(netrule.Request, facts); decision.Action == netrule.Block {
 			writeRuleRefusal(rw, nil)
 			p.recordFrom(req.Context(), Event{Time: p.now(), Class: "other", Dest: host, Status: http.StatusForbidden, Rule: decision.RuleID})
+			return
+		} else if forward := firstForward(hello, decision); forward.Action == netrule.ForwardToConnector {
+			forwards.serve(rw, req, forward)
 			return
 		}
 		p.sightMCPServer(host, req)

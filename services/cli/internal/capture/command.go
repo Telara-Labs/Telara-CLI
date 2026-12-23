@@ -356,6 +356,7 @@ func runProxy(ctx context.Context, updates <-chan ProfileUpdate, cfg LaptopConfi
 		ServiceUID:      os.Getuid(),
 		PrivateTunnels:  true,
 		PolicyRoot:      devicePolicyRoot,
+		PersonToken:     func() (string, error) { return auth.LoadToken(cfg.APIURL) },
 		Identify:        peerIdentify,
 		Resolve:         cfg.Resolve,
 		Observations:    cfg.Observations,

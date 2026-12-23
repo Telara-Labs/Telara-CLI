@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A network rule that forwards to a connector now reaches it over an authenticated TLS tunnel with your sign-in token, and is refused, never sent directly, when the connector is unknown, ambiguous or unreachable. Network rules that expired while offline keep their blocks and `telara capture status` says they are stale. (TENG-4306)
 - `telara scan` now reads the MCP servers of Claude Desktop, the VS Code user configuration and profiles, Zed and OpenCode, and OpenCode skills. Configuration files with comments or trailing commas are read instead of reported as unreadable (TENG-4306).
 - The local MCP guard wraps OpenCode command lists, and remote servers and entries it cannot start are listed as not checked on this device instead of being left out (TENG-4306).
 - Added `telara mcp deploy`, which runs your own MCP server inside your Telara installation from a container image pinned by digest, and `telara mcp deployment <id>`, which shows its state. Both need an installation that hosts servers and refuse with the reason where it does not (TENG-4632).

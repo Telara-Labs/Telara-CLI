@@ -779,6 +779,9 @@ func captureStatusText() string {
 	lines = append(lines, capture.CoexistSentences(capture.DetectCoexisting(coexistCtx))...)
 	if version := capture.StoredRulesVersion(); version > 0 {
 		lines = append(lines, fmt.Sprintf("network rules version %d applied", version))
+		if expired, stale := capture.StoredRulesExpiredAt(time.Now()); stale {
+			lines = append(lines, "network rules are stale since "+expired.Format(time.RFC3339)+". Blocks still apply and unmatched traffic is open")
+		}
 	} else {
 		lines = append(lines, "no network rules delivered")
 	}

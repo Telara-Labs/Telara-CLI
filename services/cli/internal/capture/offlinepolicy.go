@@ -17,39 +17,39 @@ type signedRules struct {
 	Signature []byte `json:"signature"`
 }
 
-func (p *Proxy) verifyRules(raw json.RawMessage) ([]byte, error) {
+func (p *Proxy) verifyRules(raw json.RawMessage) ([]byte, bool, error) {
 	var envelope signedRules
 	if err := json.Unmarshal(raw, &envelope); err != nil {
-		return nil, errors.New("not the documented JSON object")
+		return nil, false, errors.New("not the documented JSON object")
 	}
 	var root *x509.Certificate
 	if p.PolicyRoot != nil {
 		found, err := p.PolicyRoot()
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("pinned root: %w", err)
+			return nil, false, fmt.Errorf("pinned root: %w", err)
 		}
 		root = found
 	}
 	if len(envelope.Payload) == 0 {
 		if root != nil {
-			return nil, errors.New("this device is enrolled and the snapshot is not signed")
+			return nil, false, errors.New("this device is enrolled and the snapshot is not signed")
 		}
-		return raw, nil
+		return raw, false, nil
 	}
 	if root == nil {
-		return envelope.Payload, nil
+		return envelope.Payload, false, nil
 	}
 	signed := append([]byte(devicePolicyDomain), envelope.Payload...)
 	if err := root.CheckSignature(x509.ECDSAWithSHA256, signed, envelope.Signature); err != nil {
-		return nil, fmt.Errorf("signature: %w", err)
+		return nil, false, fmt.Errorf("signature: %w", err)
 	}
-	return envelope.Payload, nil
+	return envelope.Payload, true, nil
 }
 
 func (p *Proxy) rulesExpired() bool {
 	p.rules.mu.RLock()
 	defer p.rules.mu.RUnlock()
-	return p.rules.snapshot.ExpiresAt > 0 && p.now().Unix() >= p.rules.snapshot.ExpiresAt
+	return p.rules.snapshot.staleAt(p.now().Unix())
 }
 
 func (p *Proxy) applyExpiry(result netrule.Result) netrule.Result {
@@ -57,6 +57,9 @@ func (p *Proxy) applyExpiry(result netrule.Result) netrule.Result {
 		return result
 	}
 	if p.profile().Mode("other") == FailOpen {
+		if result.Action == netrule.Block || result.Action == netrule.ForwardToConnector {
+			return result
+		}
 		return netrule.Result{}
 	}
 	if result.Action != netrule.Tunnel {
@@ -64,3 +67,5 @@ func (p *Proxy) applyExpiry(result netrule.Result) netrule.Result {
 	}
 	return result
 }
+
+func (s RuleSnapshot) staleAt(now int64) bool { return s.ExpiresAt > 0 && now >= s.ExpiresAt }

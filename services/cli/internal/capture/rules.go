@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/capture/tlsterm"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/netrule"
@@ -42,12 +43,14 @@ type SnapshotRegistry struct {
 type rulesRecord []byte
 
 type RuleSnapshot struct {
-	Version         uint64             `json:"version"`
-	Rules           []SnapshotRule     `json:"rules"`
-	Registries      []SnapshotRegistry `json:"registries,omitempty"`
-	InstallationKey string             `json:"installation_key,omitempty"`
-	IssuedAt        int64              `json:"issued_at,omitempty"`
-	ExpiresAt       int64              `json:"expires_at,omitempty"`
+	Version            uint64              `json:"version"`
+	Rules              []SnapshotRule      `json:"rules"`
+	Registries         []SnapshotRegistry  `json:"registries,omitempty"`
+	InstallationKey    string              `json:"installation_key,omitempty"`
+	IssuedAt           int64               `json:"issued_at,omitempty"`
+	ExpiresAt          int64               `json:"expires_at,omitempty"`
+	Connectors         []SnapshotConnector `json:"connectors,omitempty"`
+	ConnectorsComplete bool                `json:"connectors_complete,omitempty"`
 }
 
 var (
@@ -59,6 +62,7 @@ type ruleState struct {
 	mu       sync.RWMutex
 	set      *netrule.Set
 	snapshot RuleSnapshot
+	signed   bool
 	path     string
 	flows    map[*ruleFlow]struct{}
 }
@@ -100,7 +104,7 @@ func (p *Proxy) ApplyRules(raw json.RawMessage) error {
 	if text == "" || text == "null" {
 		return nil
 	}
-	body, err := p.verifyRules(raw)
+	body, signed, err := p.verifyRules(raw)
 	if err != nil {
 		return fmt.Errorf("network rules refused: %w", err)
 	}
@@ -120,7 +124,7 @@ func (p *Proxy) ApplyRules(raw json.RawMessage) error {
 		p.rules.mu.Unlock()
 		return errRuleSnapshotStale
 	}
-	p.rules.set, p.rules.snapshot = set, snapshot
+	p.rules.set, p.rules.snapshot, p.rules.signed = set, snapshot, signed
 	store := p.rules.path
 	var revoked []*ruleFlow
 	for flow := range p.rules.flows {
@@ -167,13 +171,22 @@ func (p *Proxy) LoadRules(file string) error {
 }
 
 func StoredRulesVersion() uint64 {
+	return storedRules().Version
+}
+
+func StoredRulesExpiredAt(now time.Time) (time.Time, bool) {
+	snapshot := storedRules()
+	return time.Unix(snapshot.ExpiresAt, 0).UTC(), snapshot.staleAt(now.Unix())
+}
+
+func storedRules() RuleSnapshot {
 	file, err := RulesPath()
 	if err != nil {
-		return 0
+		return RuleSnapshot{}
 	}
 	body, _, err := readSealed(file)
 	if err != nil {
-		return 0
+		return RuleSnapshot{}
 	}
 	var envelope signedRules
 	if json.Unmarshal(body, &envelope) == nil && len(envelope.Payload) > 0 {
@@ -181,9 +194,9 @@ func StoredRulesVersion() uint64 {
 	}
 	var snapshot RuleSnapshot
 	if json.Unmarshal(body, &snapshot) != nil {
-		return 0
+		return RuleSnapshot{}
 	}
-	return snapshot.Version
+	return snapshot
 }
 
 func (p *Proxy) rulesActive() bool {
@@ -298,10 +311,6 @@ func (p *Proxy) canIssueFor(host string) bool {
 		return false
 	}
 	return true
-}
-
-func noConnector(resource string) error {
-	return fmt.Errorf("no connector serves %s", resource)
 }
 
 func writeRuleRefusal(w http.ResponseWriter, reason error) {
