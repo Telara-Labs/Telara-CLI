@@ -95,13 +95,14 @@ var handoffRunnerSetupCmd = &cobra.Command{
 }
 
 var handoffRunnerLoginCmd = &cobra.Command{
-	Use:   "login [program]",
-	Args:  cobra.MaximumNArgs(1),
+	Use:   "login [program] [arguments]",
+	Args:  cobra.ArbitraryArgs,
 	Short: "Sign in to Codex inside the runner's own isolated home",
 	Long: `Runs "codex login" with the runner's own Codex home, or "<program> login" for an
 enrolled program with that program's own isolated home, so the runner uses your
-account without your everyday configuration. Your sign-in stays on this machine;
-Telara never receives it.`,
+account without your everyday configuration. For a program that signs in with
+another command, add it after the name, for example "login claude auth login".
+Your sign-in stays on this machine; Telara never receives it.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		r, err := handoffRunner()
 		if err != nil {
@@ -111,8 +112,8 @@ Telara never receives it.`,
 			return err
 		}
 		var login *exec.Cmd
-		if len(args) == 1 {
-			if login, err = r.AgentLogin(args[0]); err != nil {
+		if len(args) > 0 {
+			if login, err = r.AgentLogin(args[0], args[1:]...); err != nil {
 				return err
 			}
 		} else {
@@ -320,7 +321,7 @@ func init() {
 	handoffRequestCmd.Flags().StringVar(&handoffRequestFlags.team, "to-team", "", "Team ID being asked")
 	handoffRequestCmd.Flags().StringVar(&handoffRequestFlags.task, "task", "", "UUID of the tracked task")
 	handoffRequestCmd.Flags().BoolVar(&handoffRequestFlags.json, "json", false, "Print the raw result")
-	handoffRequestCmd.Flags().BoolVar(&handoffRequestFlags.orchestrate, "orchestrate", false, "Draft a work plan from {text, references, named_people}; nothing is contacted until you confirm it")
+	handoffRequestCmd.Flags().BoolVar(&handoffRequestFlags.orchestrate, "orchestrate", false, "Draft a work plan from {text, references, named_people, targets}; a target is read only unless its access is write; nothing is contacted until you confirm it")
 	handoffCmd.AddCommand(handoffRequestCmd)
 	rootCmd.AddCommand(handoffCmd)
 }
@@ -558,6 +559,36 @@ type handoffPlanBrief struct {
 	Text        string                 `json:"text"`
 	References  []handoffPlanReference `json:"references,omitempty"`
 	NamedPeople []string               `json:"named_people,omitempty"`
+	Targets     []handoffPlanTarget    `json:"targets,omitempty"`
+}
+
+type handoffPlanTarget struct {
+	CatalogID    string `json:"catalog_id"`
+	AccountID    string `json:"account_id,omitempty"`
+	ResourceKind string `json:"resource_kind"`
+	ResourceID   string `json:"resource_id"`
+	CredentialID string `json:"credential_id,omitempty"`
+	Access       string `json:"access"`
+}
+
+var handoffTargetAccess = map[string]string{
+	"": "HANDOFF_TARGET_ACCESS_READ", "read": "HANDOFF_TARGET_ACCESS_READ", "write": "HANDOFF_TARGET_ACCESS_WRITE",
+}
+
+func handoffPlanTargets(targets []handoffPlanTarget) ([]handoffPlanTarget, error) {
+	out := make([]handoffPlanTarget, 0, len(targets))
+	for i, target := range targets {
+		if target.CatalogID == "" || target.ResourceKind == "" || target.ResourceID == "" {
+			return nil, fmt.Errorf("target %d needs catalog_id, resource_kind and resource_id", i+1)
+		}
+		access, known := handoffTargetAccess[target.Access]
+		if !known {
+			return nil, fmt.Errorf("target %d has access %q, use read or write", i+1, target.Access)
+		}
+		target.Access = access
+		out = append(out, target)
+	}
+	return out, nil
 }
 
 type handoffOrchestrateBody struct {
@@ -566,6 +597,7 @@ type handoffOrchestrateBody struct {
 	References     []handoffPlanReference `json:"references,omitempty"`
 	NamedPersonIDs []string               `json:"named_person_ids,omitempty"`
 	RootWorkID     string                 `json:"root_work_id,omitempty"`
+	Targets        []handoffPlanTarget    `json:"targets,omitempty"`
 }
 
 type handoffCommandBody struct {
@@ -609,7 +641,7 @@ func handoffOrchestrateCommand(options handoffRequestOptions, stdin io.Reader) (
 	decoder := json.NewDecoder(strings.NewReader(string(raw)))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&brief); err != nil {
-		return body, fmt.Errorf("the brief must be one JSON object with text, references and named_people: %w", err)
+		return body, fmt.Errorf("the brief must be one JSON object with text, references, named_people and targets: %w", err)
 	}
 	if _, err := decoder.Token(); err != io.EOF {
 		return body, errors.New("the brief must be one JSON object")
@@ -620,8 +652,12 @@ func handoffOrchestrateCommand(options handoffRequestOptions, stdin io.Reader) (
 	if options.person != "" {
 		brief.NamedPeople = append(brief.NamedPeople, options.person)
 	}
+	targets, err := handoffPlanTargets(brief.Targets)
+	if err != nil {
+		return body, err
+	}
 	body.CommandKey = requestID
-	body.Orchestrate = handoffOrchestrateBody{RequestID: requestID, Text: brief.Text, References: brief.References, NamedPersonIDs: brief.NamedPeople, RootWorkID: options.task}
+	body.Orchestrate = handoffOrchestrateBody{RequestID: requestID, Text: brief.Text, References: brief.References, NamedPersonIDs: brief.NamedPeople, RootWorkID: options.task, Targets: targets}
 	return body, nil
 }
 

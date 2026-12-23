@@ -110,6 +110,17 @@ func TestHandoffOrchestrateSendsOneDraftAndPrintsThePlan(t *testing.T) {
 	}
 }
 
+func TestHandoffOrchestrateTargetsAreReadUnlessWriteIsGiven(t *testing.T) {
+	brief := `{"text":"x","targets":[{"catalog_id":"jira","resource_kind":"issue","resource_id":"1"},{"catalog_id":"jira","resource_kind":"issue","resource_id":"2","access":"write"}]}`
+	body, err := handoffOrchestrateCommand(handoffRequestOptions{brief: "-"}, strings.NewReader(brief))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := body.Orchestrate.Targets; len(got) != 2 || got[0].Access != "HANDOFF_TARGET_ACCESS_READ" || got[1].Access != "HANDOFF_TARGET_ACCESS_WRITE" {
+		t.Fatalf("%+v", got)
+	}
+}
+
 func TestHandoffOrchestrateRefusesWhatItCannotSend(t *testing.T) {
 	for name, tc := range map[string]struct {
 		options handoffRequestOptions
@@ -118,6 +129,8 @@ func TestHandoffOrchestrateRefusesWhatItCannotSend(t *testing.T) {
 		"team":          {handoffRequestOptions{brief: "-", team: "t"}, `{"text":"x"}`},
 		"no text":       {handoffRequestOptions{brief: "-"}, `{}`},
 		"unknown field": {handoffRequestOptions{brief: "-"}, `{"text":"x","objective":"y"}`},
+		"bad access":    {handoffRequestOptions{brief: "-"}, `{"text":"x","targets":[{"catalog_id":"jira","resource_kind":"issue","resource_id":"1","access":"admin"}]}`},
+		"bad target":    {handoffRequestOptions{brief: "-"}, `{"text":"x","targets":[{"catalog_id":"jira"}]}`},
 		"two objects":   {handoffRequestOptions{brief: "-"}, `{"text":"x"}{"text":"y"}`},
 	} {
 		if _, err := handoffOrchestrateCommand(tc.options, strings.NewReader(tc.brief)); err == nil {
