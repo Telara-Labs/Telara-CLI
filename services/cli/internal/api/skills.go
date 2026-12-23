@@ -364,8 +364,9 @@ type BundleSummary struct {
 }
 
 type BundleFile struct {
-	Path    string `json:"path"`
-	Content []byte `json:"content"`
+	Path       string `json:"path"`
+	Content    []byte `json:"content"`
+	Executable bool   `json:"executable,omitempty"`
 }
 
 func (c *Client) ListBundles(ctx context.Context) ([]BundleSummary, error) {

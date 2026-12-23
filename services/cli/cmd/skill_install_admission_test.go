@@ -125,7 +125,7 @@ func TestBundleSkillsInstallsOnlyACompleteBundle(t *testing.T) {
 	}
 	complete := `{"name":"b","version":1,"items":[{"type":"skill","ref":"s1","hash":"` + hash + `"},{"type":"connector","ref":"c"}],"folders":{"skill:s1":"skills/s1"}}`
 
-	_, skills, err := bundleSkills(context.Background(), registry, export(complete))
+	_, skills, _, err := bundleSkills(context.Background(), registry, export(complete))
 	if err != nil || len(skills) != 1 || skills[0].Name != "synthetic" || skills[0].ContentHash != hash {
 		t.Fatalf("complete bundle: skills=%v err=%v", skills, err)
 	}
@@ -135,11 +135,38 @@ func TestBundleSkillsInstallsOnlyACompleteBundle(t *testing.T) {
 		"primitive":     export(`{"items":[{"type":"primitive","ref":"s1"}]}`),
 		"wrong hash":    export(strings.Replace(complete, hash, "sha256:0", 1)),
 		"unlisted file": export(complete, api.BundleFile{Path: "skills/other/SKILL.md", Content: []byte("x")}),
-		"changed files": export(complete, api.BundleFile{Path: "skills/s1/run.sh", Content: []byte("x")}),
 		"no manifest":   {{Path: "skills/s1/SKILL.md", Content: []byte(body)}},
 	} {
-		if _, skills, err := bundleSkills(context.Background(), registry, files); err == nil || len(skills) != 0 {
+		if _, skills, _, err := bundleSkills(context.Background(), registry, files); err == nil || len(skills) != 0 {
 			t.Fatalf("%s: skills=%v err=%v", name, skills, err)
+		}
+	}
+}
+
+func TestBundleSkillsKeepTheExportedExecutableFlag(t *testing.T) {
+	body := "# Synthetic\n"
+	hash := skillshare.ContentHash(body)
+	named := &api.SharedSkillDetail{TreeHash: "sha256:released"}
+	named.Name = "synthetic"
+	named.Files = []skillshare.File{{Path: "SKILL.md", Content: []byte(body)}, {Path: "run.sh", Content: []byte("x"), Executable: true}}
+	registry := fakeBundles{details: map[string]*api.SharedSkillDetail{"s1": named}}
+	manifest := []byte(`{"name":"b","version":1,"items":[{"type":"skill","ref":"s1","hash":"` + hash + `"}],"folders":{"skill:s1":"skills/s1"}}`)
+	for _, executable := range []bool{true, false} {
+		_, skills, released, err := bundleSkills(context.Background(), registry, []api.BundleFile{
+			{Path: "bundle.json", Content: manifest},
+			{Path: "skills/s1/SKILL.md", Content: []byte(body)},
+			{Path: "skills/s1/run.sh", Content: []byte("x"), Executable: executable},
+		})
+		if err != nil || len(skills) != 1 || len(skills[0].Files) != 2 {
+			t.Fatalf("executable=%v: skills=%v err=%v", executable, skills, err)
+		}
+		for _, file := range skills[0].Files {
+			if file.Path == "run.sh" && file.Executable != executable {
+				t.Fatalf("executable=%v: run.sh installed with %v", executable, file.Executable)
+			}
+		}
+		if len(released) != 1 || released[0].hash != "sha256:released" {
+			t.Fatalf("executable=%v: released tree hash was not kept for the deny check: %v", executable, released)
 		}
 	}
 }

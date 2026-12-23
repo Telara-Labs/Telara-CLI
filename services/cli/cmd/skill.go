@@ -662,22 +662,42 @@ func resolveBundleID(ctx context.Context, registry bundleRegistry, ref string) (
 	}
 }
 
-func bundleSkills(ctx context.Context, registry bundleRegistry, files []api.BundleFile) (bundleManifest, []*api.SharedSkillDetail, error) {
+type releasedTree struct{ name, hash, body string }
+
+func sameSkillFiles(released, exported []skillshare.File) bool {
+	if len(released) == 0 || len(released) != len(exported) {
+		return false
+	}
+	byPath := make(map[string][]byte, len(exported))
+	for _, f := range exported {
+		byPath[f.Path] = f.Content
+	}
+	for _, f := range released {
+		data, found := byPath[f.Path]
+		if !found || !bytes.Equal(data, f.Content) {
+			return false
+		}
+	}
+	return true
+}
+
+func bundleSkills(ctx context.Context, registry bundleRegistry, files []api.BundleFile) (bundleManifest, []*api.SharedSkillDetail, []releasedTree, error) {
 	var manifest bundleManifest
-	content := map[string][]byte{}
+	var released []releasedTree
+	content := map[string]api.BundleFile{}
 	for _, f := range files {
 		if _, twice := content[f.Path]; twice {
-			return manifest, nil, fmt.Errorf("the bundle export names %q twice", f.Path)
+			return manifest, nil, nil, fmt.Errorf("the bundle export names %q twice", f.Path)
 		}
-		content[f.Path] = f.Content
+		content[f.Path] = f
 	}
 	raw, ok := content["bundle.json"]
 	if !ok {
-		return manifest, nil, fmt.Errorf("the bundle export carries no bundle.json")
+		return manifest, nil, nil, fmt.Errorf("the bundle export carries no bundle.json")
 	}
 	delete(content, "bundle.json")
-	if err := json.Unmarshal(raw, &manifest); err != nil {
-		return manifest, nil, fmt.Errorf("read bundle.json: %w", err)
+	if err := json.Unmarshal(raw.Content, &manifest); err != nil {
+		return manifest, nil, nil, fmt.Errorf("read bundle.json: %w", err)
 	}
 	if manifest.HiddenItemCount > 0 || len(manifest.Withheld) > 0 {
 		reasons := make([]string, 0, len(manifest.Withheld))
@@ -685,7 +705,7 @@ func bundleSkills(ctx context.Context, registry bundleRegistry, files []api.Bund
 			reasons = append(reasons, item+" is "+reason)
 		}
 		sort.Strings(reasons)
-		return manifest, nil, fmt.Errorf("nothing was installed: %d items are hidden from you and %d are withheld %s",
+		return manifest, nil, nil, fmt.Errorf("nothing was installed: %d items are hidden from you and %d are withheld %s",
 			manifest.HiddenItemCount, len(manifest.Withheld), strings.Join(reasons, ", "))
 	}
 
@@ -696,51 +716,58 @@ func bundleSkills(ctx context.Context, registry bundleRegistry, files []api.Bund
 			continue
 		}
 		if item.Type != "skill" {
-			return manifest, nil, fmt.Errorf("nothing was installed: the bundle holds a %s (%s), which this command cannot install", item.Type, item.Ref)
+			return manifest, nil, nil, fmt.Errorf("nothing was installed: the bundle holds a %s (%s), which this command cannot install", item.Type, item.Ref)
 		}
 		folder := manifest.Folders[item.Type+":"+item.Ref]
 		if folder == "" {
-			return manifest, nil, fmt.Errorf("the bundle export names no folder for skill %s", item.Ref)
+			return manifest, nil, nil, fmt.Errorf("the bundle export names no folder for skill %s", item.Ref)
 		}
-		exported := map[string][]byte{}
-		for path, data := range content {
+		var exported []skillshare.File
+		for path, file := range content {
 			if rest, inside := strings.CutPrefix(path, folder+"/"); inside {
-				exported[rest] = data
+				exported = append(exported, skillshare.File{Path: rest, Content: file.Content, Executable: file.Executable})
 				delete(content, path)
 			}
 		}
-		body := string(exported[discovery.SkillFileName])
+		sort.Slice(exported, func(a, b int) bool { return exported[a].Path < exported[b].Path })
+		body, executable := "", false
+		tree := make([]discovery.TreeFile, 0, len(exported))
+		for _, f := range exported {
+			if f.Path == discovery.SkillFileName {
+				body = string(f.Content)
+			}
+			executable = executable || f.Executable
+			tree = append(tree, discovery.TreeFile{Path: f.Path, Content: f.Content, Executable: f.Executable})
+		}
 		if body == "" || skillshare.ContentHash(body) != item.Hash {
-			return manifest, nil, fmt.Errorf("nothing was installed: the exported %s of skill %s does not match the released hash", discovery.SkillFileName, item.Ref)
+			return manifest, nil, nil, fmt.Errorf("nothing was installed: the exported %s of skill %s does not match the released hash", discovery.SkillFileName, item.Ref)
 		}
 		detail, err := registry.GetSharedSkill(ctx, item.Ref)
 		if err != nil {
-			return manifest, nil, fmt.Errorf("fetch skill %s: %w", item.Ref, err)
+			return manifest, nil, nil, fmt.Errorf("fetch skill %s: %w", item.Ref, err)
 		}
 		if names[detail.Name] {
-			return manifest, nil, fmt.Errorf("nothing was installed: two skills in the bundle are named %q", detail.Name)
+			return manifest, nil, nil, fmt.Errorf("nothing was installed: two skills in the bundle are named %q", detail.Name)
 		}
 		names[detail.Name] = true
 		pinned := &api.SharedSkillDetail{Body: body, Risk: detail.Risk}
 		pinned.Name, pinned.ContentHash = detail.Name, item.Hash
-		if len(exported) > 1 {
-			same := len(detail.Files) == len(exported)
-			for _, f := range detail.Files {
-				data, found := exported[f.Path]
-				same = same && found && bytes.Equal(data, f.Content)
+		if len(exported) > 1 || executable {
+			treeHash, err := discovery.TreeHash(tree)
+			if err != nil {
+				return manifest, nil, nil, fmt.Errorf("nothing was installed: the exported files of skill %q: %w", detail.Name, err)
 			}
-			if !same {
-				return manifest, nil, fmt.Errorf("nothing was installed: the bundle pins files of skill %q that differ from its released files, "+
-					"and the export does not say which are executable. Publish the bundle again", detail.Name)
-			}
-			pinned.Files, pinned.TreeHash = detail.Files, detail.TreeHash
+			pinned.Files, pinned.TreeHash = exported, treeHash
+		}
+		if sameSkillFiles(detail.Files, exported) {
+			released = append(released, releasedTree{name: detail.Name, hash: detail.TreeHash, body: body})
 		}
 		skills = append(skills, pinned)
 	}
 	if len(content) > 0 {
-		return manifest, nil, fmt.Errorf("nothing was installed: the bundle export carries %d files that belong to no listed skill", len(content))
+		return manifest, nil, nil, fmt.Errorf("nothing was installed: the bundle export carries %d files that belong to no listed skill", len(content))
 	}
-	return manifest, skills, nil
+	return manifest, skills, released, nil
 }
 
 func installBundle(ctx context.Context, registry bundleRegistry, ref string, targets []installTarget, force, dryRun bool) error {
@@ -752,7 +779,7 @@ func installBundle(ctx context.Context, registry bundleRegistry, ref string, tar
 	if err != nil {
 		return fmt.Errorf("export bundle %q: %w", ref, err)
 	}
-	manifest, skills, err := bundleSkills(ctx, registry, files)
+	manifest, skills, released, err := bundleSkills(ctx, registry, files)
 	if err != nil {
 		return err
 	}
@@ -768,6 +795,12 @@ func installBundle(ctx context.Context, registry bundleRegistry, ref string, tar
 			return fmt.Errorf("nothing was installed: %w", err)
 		}
 		if err := skillshare.AdmitInstall(skill.Name, skill.TreeHash, skill.Body, denied); err != nil {
+			return fmt.Errorf("nothing was installed: %w", err)
+		}
+	}
+
+	for _, tree := range released {
+		if err := skillshare.AdmitInstall(tree.name, tree.hash, tree.body, denied); err != nil {
 			return fmt.Errorf("nothing was installed: %w", err)
 		}
 	}

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `telara skill install --bundle` keeps the executable flag of each skill file. A bundle served without the flag installs its files as not executable. (TENG-4306)
 - `telara skill install --bundle <name|id>` installs every skill of a released bundle, and installs nothing when any item is hidden, withheld or unsupported.
 
 - `telara mcp session` takes a SPIFFE Workload API socket (`--spiffe-socket`) and can keep a session file renewed (`--renew-file`).
