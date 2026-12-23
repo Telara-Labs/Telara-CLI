@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- When a bundle pins an older version of a skill, `telara skill install --bundle` no longer shows the newer version's risk. It shows the risk as unknown, scans the pinned files on the device, and installs nothing when the scan refuses them or a file is binary. (TENG-4306)
 - `telara skill install --bundle` keeps the executable flag of each skill file. A bundle served without the flag installs its files as not executable. (TENG-4306)
 - `telara skill install --bundle <name|id>` installs every skill of a released bundle, and installs nothing when any item is hidden, withheld or unsupported.
 

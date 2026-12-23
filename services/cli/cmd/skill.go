@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/agent"
@@ -750,7 +751,7 @@ func bundleSkills(ctx context.Context, registry bundleRegistry, files []api.Bund
 			return manifest, nil, nil, fmt.Errorf("nothing was installed: two skills in the bundle are named %q", detail.Name)
 		}
 		names[detail.Name] = true
-		pinned := &api.SharedSkillDetail{Body: body, Risk: detail.Risk}
+		pinned := &api.SharedSkillDetail{Body: body}
 		pinned.Name, pinned.ContentHash = detail.Name, item.Hash
 		if len(exported) > 1 || executable {
 			treeHash, err := discovery.TreeHash(tree)
@@ -758,6 +759,15 @@ func bundleSkills(ctx context.Context, registry bundleRegistry, files []api.Bund
 				return manifest, nil, nil, fmt.Errorf("nothing was installed: the exported files of skill %q: %w", detail.Name, err)
 			}
 			pinned.Files, pinned.TreeHash = exported, treeHash
+		}
+		current := detail.ContentHash == item.Hash && len(detail.Files) <= 1
+		if pinned.TreeHash != "" {
+			current = detail.TreeHash == pinned.TreeHash
+		}
+		if current {
+			pinned.Risk = detail.Risk
+		} else if err := admitUnassessed(detail.Name, exported, body); err != nil {
+			return manifest, nil, nil, fmt.Errorf("nothing was installed: %w", err)
 		}
 		if sameSkillFiles(detail.Files, exported) {
 			released = append(released, releasedTree{name: detail.Name, hash: detail.TreeHash, body: body})
@@ -768,6 +778,25 @@ func bundleSkills(ctx context.Context, registry bundleRegistry, files []api.Bund
 		return manifest, nil, nil, fmt.Errorf("nothing was installed: the bundle export carries %d files that belong to no listed skill", len(content))
 	}
 	return manifest, skills, released, nil
+}
+
+func admitUnassessed(name string, files []skillshare.File, body string) error {
+	findings := skillshare.Scan(body)
+	for _, file := range files {
+		if file.Path == discovery.SkillFileName {
+			continue
+		}
+		if !utf8.Valid(file.Content) || bytes.IndexByte(file.Content, 0) >= 0 {
+			return fmt.Errorf("the pinned %q has no recorded risk and %s is binary, so it cannot be scanned here", name, file.Path)
+		}
+		findings = append(findings, skillshare.Scan(string(file.Content))...)
+	}
+	verdict := skillshare.Assess(findings, skillshare.DefaultPolicy())
+	if verdict.Blocked || skillshare.HasCritical(findings) {
+		return fmt.Errorf("the pinned %q has no recorded risk and the local scan refuses it (score %d of threshold %d)", name, verdict.Score, verdict.Threshold)
+	}
+	fmt.Printf("Scan:    the recorded risk of the pinned %q is unknown, a newer release exists. Local scan score %d of threshold %d\n", name, verdict.Score, verdict.Threshold)
+	return nil
 }
 
 func installBundle(ctx context.Context, registry bundleRegistry, ref string, targets []installTarget, force, dryRun bool) error {
