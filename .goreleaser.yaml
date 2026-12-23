@@ -87,6 +87,14 @@ signs:
       - "--detach-sign"
       - "${artifact}"
 
+docker_signs:
+  - cmd: cosign
+    artifacts: all
+    args:
+      - "sign"
+      - "--yes"
+      - "${artifact}@${digest}"
+
 # TODO: Winget manifest submission to microsoft/winget-pkgs.
 # TODO: Scoop bucket autoupdate configuration.
 

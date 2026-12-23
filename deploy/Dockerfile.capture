@@ -1,4 +1,5 @@
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
-COPY telara /telara
+ARG TARGETPLATFORM
+COPY $TARGETPLATFORM/telara /telara
 USER 65532:65532
 ENTRYPOINT ["/telara", "capture", "run", "--non-interactive", "--config-file", "/etc/telara-capture/config.json"]
