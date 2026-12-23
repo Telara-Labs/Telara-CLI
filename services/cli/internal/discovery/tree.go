@@ -158,3 +158,8 @@ func dirTreeHash(dir string) string {
 	}
 	return hash
 }
+
+func SkillTreeHash(dir string) (string, bool) {
+	hash := dirTreeHash(dir)
+	return hash, hash != UnhashableTree
+}

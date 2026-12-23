@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/discovery"
 )
 
 const quarantineBody = "---\nname: withdrawn-skill\n---\n\nInstruction text an admin pulled.\n"
@@ -185,5 +187,57 @@ func TestQuarantineRootIsOutsideTheLoadPath(t *testing.T) {
 	}
 	if !strings.HasPrefix(q, filepath.Join(home, ".telara")) {
 		t.Errorf("quarantine should live under the CLI's own directory, got %s", q)
+	}
+}
+
+func TestEnforceReachesReceiptPaths(t *testing.T) {
+	home := t.TempDir()
+	project := filepath.Join(t.TempDir(), "project", ".claude", "skills")
+	hash := installSkill(t, project, "receipt-skill", quarantineBody)
+	dir := filepath.Join(project, "receipt-skill")
+	record := AssignedSkills{DeviceKey: "device", Items: map[string]AssignedSkill{
+		"item": {Name: "receipt-skill", Dirs: map[string]string{dir: "digest"}},
+	}}
+	if err := SaveAssignedSkills(home, record); err != nil {
+		t.Fatal(err)
+	}
+
+	actions, err := Enforce(home, []DeniedSkill{{ContentHash: hash}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, action := range actions {
+		found = found || action.From == dir
+	}
+	if !found {
+		t.Fatalf("the installed copy outside the skill roots was not moved: %+v", actions)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatal("the installed copy is still loadable")
+	}
+}
+
+func TestTreeHashDenial(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, "installed")
+	installSkill(t, root, "tree-skill", quarantineBody)
+	dir := filepath.Join(root, "tree-skill")
+	tree, ok := discovery.SkillTreeHash(dir)
+	if !ok {
+		t.Fatal("tree hash unavailable")
+	}
+	if err := SaveAssignedSkills(home, AssignedSkills{DeviceKey: "device", Items: map[string]AssignedSkill{
+		"item": {Name: "tree-skill", Dirs: map[string]string{dir: "digest"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	actions, err := Enforce(home, []DeniedSkill{{ContentHash: tree}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) || len(actions) == 0 {
+		t.Fatalf("a folder denied by its tree hash is still loadable: %+v", actions)
 	}
 }

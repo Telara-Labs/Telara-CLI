@@ -21,10 +21,12 @@ package skillshare
 // out loud rather than doing quietly.
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -112,7 +114,7 @@ func Enforce(homeDir string, denied []DeniedSkill) ([]QuarantineAction, error) {
 				failures = append(failures, err.Error())
 				return nil
 			}
-			denial, denied := byHash[ContentHash(string(raw))]
+			denial, denied := denialFor(byHash, filepath.Dir(path), raw)
 			if !denied {
 				return nil
 			}
@@ -130,10 +132,65 @@ func Enforce(homeDir string, denied []DeniedSkill) ([]QuarantineAction, error) {
 			failures = append(failures, walkErr.Error())
 		}
 	}
+	installed, installedFailures := enforceInstalled(homeDir, byHash)
+	actions = append(actions, installed...)
+	failures = append(failures, installedFailures...)
+
 	if len(failures) > 0 {
 		return actions, fmt.Errorf("quarantine incomplete: %s", strings.Join(failures, "; "))
 	}
 	return actions, nil
+}
+
+func denialFor(byHash map[string]DeniedSkill, dir string, skillFile []byte) (DeniedSkill, bool) {
+	if denial, ok := byHash[ContentHash(string(skillFile))]; ok {
+		return denial, true
+	}
+	tree, ok := discovery.SkillTreeHash(dir)
+	if !ok {
+		return DeniedSkill{}, false
+	}
+	denial, ok := byHash[tree]
+	return denial, ok
+}
+
+func enforceInstalled(homeDir string, byHash map[string]DeniedSkill) ([]QuarantineAction, []string) {
+	record, err := LoadAssignedSkills(homeDir)
+	if err != nil {
+		return nil, []string{err.Error()}
+	}
+	var dirs []string
+	for _, item := range record.Items {
+		for dir := range item.Dirs {
+			dirs = append(dirs, dir)
+		}
+	}
+	sort.Strings(dirs)
+	var actions []QuarantineAction
+	var failures []string
+	for _, dir := range dirs {
+		raw, err := os.ReadFile(filepath.Join(dir, discovery.SkillFileName))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			failures = append(failures, err.Error())
+			continue
+		}
+		denial, denied := denialFor(byHash, dir, raw)
+		if !denied {
+			continue
+		}
+		action, err := quarantineSkillDir(homeDir, filepath.Dir(dir), dir, denial)
+		if err != nil {
+			failures = append(failures, err.Error())
+			continue
+		}
+		if action != nil {
+			actions = append(actions, *action)
+		}
+	}
+	return actions, failures
 }
 
 // installedSkillHash reads one installed skill's content hash.

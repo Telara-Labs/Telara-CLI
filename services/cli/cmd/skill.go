@@ -563,7 +563,10 @@ func installSharedSkill(ctx context.Context, registry deniedLister, detail *api.
 	if err != nil {
 		return fmt.Errorf("cannot confirm that %q was not withdrawn by your administrator, so nothing was installed (%w)", detail.Name, err)
 	}
-	if err := skillshare.AdmitInstall(detail.Name, detail.ContentHash, detail.Body, denied); err != nil {
+	if err := errors.Join(
+		skillshare.AdmitInstall(detail.Name, detail.ContentHash, detail.Body, denied),
+		skillshare.AdmitInstall(detail.Name, detail.TreeHash, detail.Body, denied),
+	); err != nil {
 		return err
 	}
 
@@ -1060,7 +1063,10 @@ func installAssignedSkill(ctx context.Context, registry assignmentRegistry, reco
 	if detail.ContentHash != item.ContentHash {
 		return "failed", fmt.Errorf("the released version changed during the sync, run it again")
 	}
-	if err := skillshare.AdmitInstall(detail.Name, detail.ContentHash, detail.Body, denied); err != nil {
+	if err := errors.Join(
+		skillshare.AdmitInstall(detail.Name, detail.ContentHash, detail.Body, denied),
+		skillshare.AdmitInstall(detail.Name, detail.TreeHash, detail.Body, denied),
+	); err != nil {
 		return "not_accepted", err
 	}
 	previous := record.Items[item.ItemID]
