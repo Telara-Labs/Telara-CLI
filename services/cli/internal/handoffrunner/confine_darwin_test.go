@@ -12,6 +12,7 @@ func TestSeatbeltProfileIsClosedByDefault(t *testing.T) {
 	p := seatbeltProfile([]int{4101, 4102})
 	for _, want := range []string{
 		"(deny default)",
+		`(subpath "/usr/share/icu")`,
 		`(allow process-exec (subpath (param "CODEX_DIR")))`,
 		`(allow file-write* (subpath (param "CODEX_HOME")) (subpath (param "WORKDIR")))`,
 		`(allow network-outbound (remote ip "localhost:4101"))`,

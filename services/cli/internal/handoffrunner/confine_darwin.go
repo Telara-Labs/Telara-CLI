@@ -19,20 +19,6 @@ const confinementName = "macOS sandbox-exec"
 
 const confinementLimitsNetwork = true
 
-// seatbeltProfile is the whole policy for the Codex process and everything it
-// starts. Closed by default; it allows, and nothing else:
-//   - running programs from the Codex binary's own directory only (so no shell,
-//     no /bin, no interpreter: a command Codex tries to start fails);
-//   - reading the system libraries and frameworks the loader maps, the time zone
-//     data and the standard device files (the same minimal platform set Codex's
-//     own sandbox uses, without /etc/passwd and /etc/master.passwd);
-//   - reading and writing the runner's Codex home and the run's empty working
-//     directory, and stat'ing their parent directories (not listing them);
-//   - the Mach services the Rust runtime and TLS stack look up, and no others;
-//   - connecting to the run's own loopback ports only (the model proxy and the
-//     session proxy); no other address, no DNS, no listening socket.
-//
-// Paths arrive as -D parameters, so no path is spliced into the policy text.
 func seatbeltProfile(ports []int) string {
 	var net strings.Builder
 	for _, p := range ports {
@@ -63,7 +49,7 @@ func seatbeltProfile(ports []int) string {
   (subpath (param "CODEX_DIR")))
 (allow file-read* file-test-existence
   (subpath "/System/Library") (subpath "/Library/Apple") (subpath "/usr/lib") (subpath "/System/iOSSupport")
-  (subpath "/private/var/db/timezone") (subpath "/usr/share/zoneinfo") (subpath "/private/var/db/dyld")
+  (subpath "/private/var/db/timezone") (subpath "/usr/share/zoneinfo") (subpath "/usr/share/icu") (subpath "/private/var/db/dyld")
   (literal "/") (literal "/dev/null") (literal "/dev/random") (literal "/dev/urandom") (literal "/dev/autofs_nowait")
   (literal "/private/etc/localtime")
   (subpath (param "CODEX_DIR")) (subpath (param "CODEX_HOME")) (subpath (param "WORKDIR")))

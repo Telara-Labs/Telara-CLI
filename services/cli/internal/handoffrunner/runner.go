@@ -298,7 +298,7 @@ func (r *Runner) confineStdio(program, workdir string, spec *stdioSpec, ports ..
 	return c, nil
 }
 
-func (r *Runner) AgentLogin(name string) (*exec.Cmd, error) {
+func (r *Runner) AgentLogin(name string, args ...string) (*exec.Cmd, error) {
 	enrolled, err := r.enrolled()
 	if err != nil {
 		return nil, err
@@ -311,7 +311,10 @@ func (r *Runner) AgentLogin(name string) (*exec.Cmd, error) {
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		return nil, err
 	}
-	login := exec.Command(program, "login")
+	if len(args) == 0 {
+		args = []string{"login"}
+	}
+	login := exec.Command(program, args...)
 	login.Dir = home
 	login.Env = stdioEnv(home)
 	if term, ok := os.LookupEnv("TERM"); ok {

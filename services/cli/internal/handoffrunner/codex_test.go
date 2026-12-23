@@ -385,6 +385,69 @@ func TestStdioFramingFamiliesReachTheirFinalState(t *testing.T) {
 	}
 }
 
+const flaggedResultSpec = `{"executable":"agent","argv_template":["-p"],"version_args":["--version"],"binary_version":"1","protocol":"json_lines","delimiter":"newline","frame_type_path":"type","session_id":{"source":"generated","event_path":"session_id"},"max_pending_turns":1,"max_inflight_frames":1,"max_frame_bytes":4096,"startup_timeout_seconds":1,"frames":[{"kind":"input","direction":"stdin","type_value":"user"},{"kind":"notification","direction":"stdout","type_value":"control_response"},{"kind":"notification","direction":"stdout","type_value":"result"}],"startup_predicates":[{"outcome":"startup_ready","event_type":"control_response","match_all":[{"path":"response.request_id","operator":"eq","value":"initialize"},{"path":"response.response.account.subscriptionType","operator":"exists"}]}],"evidence_rules":[{"name":"interrupt_accepted","event_type":"control_response","correlation_path":"response.request_id","correlation_binding":"interrupt_id"}],"terminal_predicates":[{"outcome":"succeeded","event_type":"result","match_all":[{"path":"subtype","operator":"eq","value":"success"},{"path":"is_error","operator":"eq","value":false}]},{"outcome":"cancelled","event_type":"result","match_all":[{"path":"is_error","operator":"eq","value":true}],"required_evidence":["interrupt_accepted"]},{"outcome":"failed","event_type":"result","match_all":[{"path":"is_error","operator":"eq","value":true}],"excluded_evidence":["interrupt_accepted"]}]}`
+
+func TestStdioReadsAFlaggedResultAndAMissingSignIn(t *testing.T) {
+	for name, tc := range map[string]struct {
+		account, subtype string
+		failed, stopped  bool
+		ready            bool
+		want             string
+	}{
+		"finished":            {account: `{"subscriptionType":"plan"}`, subtype: "success", ready: true, want: terminalCompleted},
+		"error named success": {account: `{"subscriptionType":"plan"}`, subtype: "success", failed: true, ready: true, want: terminalFailed},
+		"stopped":             {account: `{"subscriptionType":"plan"}`, subtype: "error_during_execution", failed: true, stopped: true, ready: true, want: terminalInterrupted},
+		"not signed in":       {account: `{"tokenSource":"none"}`, subtype: "success", failed: true, want: terminalFailed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec, err := parseStdioSpec(flaggedResultSpec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			agent, err := newStdioTransport(spec, "agent", stdioRoots{}, "exec", "", "", nil, t.Logf)
+			if err != nil {
+				t.Fatal(err)
+			}
+			frames := []string{`{"type":"control_response","response":{"request_id":"initialize","response":{"account":` + tc.account + `}}}`}
+			if tc.stopped {
+				frames = append(frames, `{"type":"control_response","response":{"request_id":"`+agent.values["interrupt_id"]+`"}}`)
+			}
+			result, err := json.Marshal(map[string]any{"type": "result", "session_id": agent.session, "subtype": tc.subtype, "is_error": tc.failed})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, raw := range append(frames, string(result)) {
+				var frame map[string]any
+				if err := json.Unmarshal([]byte(raw), &frame); err != nil {
+					t.Fatal(err)
+				}
+				if err := agent.handle(frame); err != nil {
+					t.Fatal(err)
+				}
+				if i == 0 && agent.ready != tc.ready {
+					t.Fatalf("ready is %v before input", agent.ready)
+				}
+			}
+			if agent.outcome != tc.want {
+				t.Fatalf("outcome %q, want %q", agent.outcome, tc.want)
+			}
+		})
+	}
+}
+
+func TestAgentLoginTakesTheProgramsOwnCommand(t *testing.T) {
+	r := &Runner{Dir: t.TempDir(), Executables: map[string]string{"agent": buildSyntheticAgent(t)}}
+	for want, args := range map[string][]string{"login": nil, "auth login": {"auth", "login"}} {
+		login, err := r.AgentLogin("agent", args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(login.Args[1:], " "); got != want {
+			t.Errorf("login ran %q, want %q", got, want)
+		}
+	}
+}
+
 func TestStdioRefusesWhatItCannotTrust(t *testing.T) {
 	bin := buildSyntheticAgent(t)
 	for mode, want := range map[string]string{"other-session": "another session", "unknown": "undeclared frame", "eof": "without a final state"} {
