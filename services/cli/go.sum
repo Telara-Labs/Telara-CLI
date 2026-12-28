@@ -12,6 +12,8 @@ github.com/Telara-Labs/TAP-Runtime/discover v0.0.0-20261006202100-5a7d6ae3d249 h
 github.com/Telara-Labs/TAP-Runtime/discover v0.0.0-20261006202100-5a7d6ae3d249/go.mod h1:3DUQIqn+MbO8HLxn5WGJUo2Fh5bmKaBlpYDvSWRqBmo=
 github.com/Telara-Labs/vibrations v0.0.0-20261223215908-65375a43cde0 h1:kbEb92G094y7nagd74wUHU5XeC7apoVZPm3fB14uYe0=
 github.com/Telara-Labs/vibrations v0.0.0-20261223215908-65375a43cde0/go.mod h1:bywHWTwMsQALIWtNqVkNu20iMxkL83fxeDcQVrYena4=
+github.com/Telara-Labs/vibrations v0.0.0-20261228221103-590431fdbf9a h1:d2Mh71JsOyp7NGAuvX+kLdRNDogc4rgHFO4M6TW2VMY=
+github.com/Telara-Labs/vibrations v0.0.0-20261228221103-590431fdbf9a/go.mod h1:bywHWTwMsQALIWtNqVkNu20iMxkL83fxeDcQVrYena4=
 github.com/antlr4-go/antlr/v4 v4.13.0 h1:lxCg3LAv+EUK6t1i0y1V6/SLeUi0eKEKdhQAlS8TVTI=
 github.com/antlr4-go/antlr/v4 v4.13.0/go.mod h1:pfChB/xh/Unjila75QW7+VU4TSnWnnk9UTnmpPaOR2g=
 github.com/cpuguy83/go-md2man/v2 v2.0.3/go.mod h1:tgQtvFlXSQOSOSIRvRPT7W67SCa46tRHOmNcaadrF8o=

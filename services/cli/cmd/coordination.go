@@ -75,7 +75,7 @@ func newCoordinationServeCmd() *cobra.Command {
 				shim.HTTP = mcpstdio.DefaultHTTPClient()
 				uplink := newHostedUplink(cmd.Context(), shim)
 				defer uplink.Close()
-				opts.Uplink = uplink
+				opts.Uplink, opts.Remote = uplink, uplink
 			}
 			svc, err := coordination.Open(opts)
 			if err != nil {
@@ -96,7 +96,7 @@ func newCoordinationServeCmd() *cobra.Command {
 	c.Flags().StringVar(&workspace, "workspace", "local", "workspace name")
 	c.Flags().StringVar(&session, "session", "", "session id, generated when empty")
 	c.Flags().StringVar(&dir, "dir", "", "data directory")
-	c.Flags().BoolVar(&hosted, "hosted", false, "publish resource claims to the Telara gateway")
+	c.Flags().BoolVar(&hosted, "hosted", false, "publish resource claims to the Telara gateway and allow hosted channels")
 	c.Flags().StringVar(&endpoint, "endpoint", "", "gateway MCP URL used with --hosted")
 	c.Flags().StringVar(&keyFile, "key-file", "", "file holding the MCP key used with --hosted")
 	return c

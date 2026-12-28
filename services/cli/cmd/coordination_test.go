@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -81,6 +82,7 @@ type fakeGateway struct {
 	auth  []string
 	calls []map[string]any
 	fail  bool
+	reply string
 }
 
 func (g *fakeGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -107,6 +109,9 @@ func (g *fakeGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		text, isErr := "Recorded claims.", g.fail
 		if isErr {
 			text = "coordination is turned off by policy"
+		}
+		if g.reply != "" {
+			text = g.reply
 		}
 		out, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(req.ID), "result": map[string]any{"isError": isErr, "content": []map[string]any{{"type": "text", "text": text}}}})
 		w.Write(out)
@@ -191,5 +196,58 @@ func TestCoordinationServeHostedRefusalIsReportedAndTheLocalClaimStays(t *testin
 	list := `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"session_list","arguments":{"resource":"src/a.go"}}}`
 	if got := toolText(t, serveCoordination(t, dir, "one", init, list)[1]); !strings.Contains(got, `"session":"one"`) {
 		t.Fatalf("local claim lost: %s", got)
+	}
+}
+
+func TestCoordinationServeForwardsHostedMessages(t *testing.T) {
+	gw := &fakeGateway{reply: "Message 1 was sent."}
+	srv := httptest.NewServer(gw)
+	defer srv.Close()
+	keyFile := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(keyFile, []byte("k-123\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	init := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"codex"}}}`
+	write := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"write_message","arguments":{"hosted":true,"channel_id":"c-1","kind":"note","body":"hello"}}}`
+	leak := `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"write_message","arguments":{"hosted":true,"channel_id":"c-1","kind":"note","body":"password = hunter2hunter2hunter2"}}}`
+	local := `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"open_channel","arguments":{"kind":"task","resource":"T-1"}}}`
+	res := serveHosted(t, srv, keyFile, t.TempDir(), "one", init, write, leak, local)
+	if text := toolText(t, res[1]); !strings.Contains(text, "Message 1 was sent.") {
+		t.Fatalf("hosted answer = %s", text)
+	}
+	if text := toolText(t, res[2]); !strings.Contains(text, "screening") {
+		t.Fatalf("credential left the machine: %s", text)
+	}
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	if len(gw.calls) != 1 || gw.calls[0]["name"] != "telara_write_message" {
+		t.Fatalf("gateway calls = %v", gw.calls)
+	}
+	args := gw.calls[0]["arguments"].(map[string]any)
+	if args["body"] != "hello" || args["hosted"] != nil {
+		t.Fatalf("forwarded arguments = %v", args)
+	}
+}
+
+func TestCoordinationServeRefusesHostedMessagesWithoutTheFlag(t *testing.T) {
+	init := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"codex"}}}`
+	write := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"write_message","arguments":{"hosted":true,"channel_id":"c-1","kind":"note","body":"hello"}}}`
+	res := serveCoordination(t, t.TempDir(), "one", init, write)
+	if text := toolText(t, res[1]); !strings.Contains(text, "no hosted service") {
+		t.Fatalf("result = %s", text)
+	}
+}
+
+func TestHostedUplinkSkipsTheAnswerOfAnEarlierCall(t *testing.T) {
+	in, frames := io.Pipe()
+	go io.Copy(io.Discard, in)
+	lines := make(chan []byte, 2)
+	lines <- []byte(`{"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"older"}]}}`)
+	lines <- []byte(`{"jsonrpc":"2.0","id":2,"result":{"content":[{"text":"current"}]}}`)
+	uplink := &hostedUplink{in: frames, lines: lines, nextID: 1, ready: true, cancel: func() {}}
+	defer uplink.Close()
+	text, err := uplink.Call(context.Background(), "read_message", nil)
+	if err != nil || text != "current" {
+		t.Fatalf("answer = %q, %v", text, err)
 	}
 }
