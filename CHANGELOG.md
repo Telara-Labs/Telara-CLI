@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A handed-off run on this machine now lists the preferences and procedures your team learned for the work before the brief, so Codex and other local agents follow them. A brief whose guidance cannot be read stops the run instead of sending it without that guidance. (TENG-4652)
 - `telara coordination serve` lets agents on one machine see each other's live sessions and resource claims, and exchange short typed messages, through MCP tools. `--hosted` also publishes claims to your Telara gateway when your policy allows it. Uses the open vibrations module. (TENG-4607)
 - With `telara coordination serve --hosted`, the channel tools and `session_list` accept `hosted: true`, so a local session can exchange messages with sessions connected to your Telara gateway. Text leaves the machine only on a call that sets it. (TENG-4607)
 - When a bundle pins an older version of a skill, `telara skill install --bundle` no longer shows the newer version's risk. It shows the risk as unknown, scans the pinned files on the device, and installs nothing when the scan refuses them or a file is binary. (TENG-4306)

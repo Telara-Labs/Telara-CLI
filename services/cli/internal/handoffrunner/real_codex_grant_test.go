@@ -91,7 +91,11 @@ func TestRealCodexTurnUsesTheGrantSessionsTools(t *testing.T) {
 	if err := models.arm(agent.grantTools, upstream); err != nil {
 		t.Fatal(err)
 	}
-	if err := agent.startTurn(firstTurn(standInInput(), "task-b12b")); err != nil {
+	turn, err := firstTurn(standInInput(), "task-b12b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := agent.startTurn(turn); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)

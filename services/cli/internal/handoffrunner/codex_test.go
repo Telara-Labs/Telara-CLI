@@ -202,7 +202,10 @@ func TestRunnerHomeRefusesStandingConfiguration(t *testing.T) {
 }
 
 func TestFirstTurnCarriesTheTaskAndNoBodies(t *testing.T) {
-	text := firstTurn(&api.HandoffRunInput{BriefJSON: `{"objective":"x"}`, ReferenceIDs: []string{"r1"}}, "task-1")
+	text, err := firstTurn(&api.HandoffRunInput{BriefJSON: `{"objective":"x"}`, ReferenceIDs: []string{"r1"}}, "task-1")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, want := range []string{"Your task id: task-1", `{"objective":"x"}`, "r1", AttachmentName} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("first turn lacks %q: %s", want, text)
@@ -576,5 +579,27 @@ func TestModelRequestsWithProviderRunToolsAreRefused(t *testing.T) {
 	}
 	if err := checkNoHostedTools(own); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestFirstTurnListsLearnedGuidanceBeforeTheBrief(t *testing.T) {
+	brief := `{"objective":"x","guidance":[{"item_id":"a","item_version":2,"kind":"preference","text":"Use an  idempotency key\non retries"},{"kind":"acceptance_check","text":"Tests pass"},{"kind":"procedure","text":"Run the migration first"}]}`
+	text, err := firstTurn(&api.HandoffRunInput{BriefJSON: brief}, "task-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	preference := strings.Index(text, "- Team preference: Use an idempotency key on retries\n")
+	procedure := strings.Index(text, "- Procedure: Run the migration first\n")
+	approved := strings.Index(text, "Approved brief")
+	if preference < 0 || procedure < 0 || preference > approved || procedure > approved {
+		t.Fatalf("learned guidance must be listed as guidance before the brief: %q", text)
+	}
+	if strings.Contains(text, "- Tests pass") {
+		t.Fatalf("acceptance checks stay in the brief's expected output: %q", text)
+	}
+	for _, bad := range []string{`{"objective":"x","guidance":{}}`, `{"guidance":[{"kind":"preference","text":" "}]}`, `{"guidance":[{"kind":"rumor","text":"x"}]}`, `not json`} {
+		if _, err := firstTurn(&api.HandoffRunInput{BriefJSON: bad}, "task-1"); err == nil {
+			t.Fatalf("an unreadable brief must stop the run, not drop its guidance: %s", bad)
+		}
 	}
 }
