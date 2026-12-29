@@ -1,6 +1,6 @@
 {
   "mcp": {
     "github": {"type": "local", "command": ["npx", "-y", "@modelcontextprotocol/server-github"]},
-    "remote-docs": {"type": "remote", "url": "https://docs.example.com/mcp"}
+    "remote-docs": {"type": "remote", "url": "https://mcp.example.com/mcp"}
   }
 }
