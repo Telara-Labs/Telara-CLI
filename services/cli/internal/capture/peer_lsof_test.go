@@ -3,12 +3,14 @@ package capture
 import (
 	"context"
 	"errors"
+	"net"
+	"os"
 	"strings"
 	"testing"
 )
 
 func TestLsofPeer_PicksTheOtherProcessAndItsUID(t *testing.T) {
-	out := "p10\ncnode\nn127.0.0.1:54000->127.0.0.1:18437\np99\nctelara\nn127.0.0.1:18437->127.0.0.1:54000\n"
+	out := "p10\ncnode\nf5\nn127.0.0.1:54000->127.0.0.1:18437\np99\nctelara\nf7\nn127.0.0.1:18437->127.0.0.1:54000\n"
 	recs, err := parseLsofRecords(out)
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +61,7 @@ func TestLsofPeer_RefusesAmbiguousOrBrokenOutput(t *testing.T) {
 	if _, err := parseLsofRecords("n127.0.0.1:1\n"); err == nil || err.Error() != "lsof name before pid" {
 		t.Fatal(err)
 	}
-	if _, err := parseLsofRecords("p10\nu501\n"); err == nil || !strings.Contains(err.Error(), "not p, c, or n") {
+	if _, err := parseLsofRecords("p10\nu501\n"); err == nil || !strings.Contains(err.Error(), "not p, c, f, or n") {
 		t.Fatal(err)
 	}
 	if _, err := parsePSUID("501 502"); err == nil || err.Error() != "capture peer uid is not one number" {
@@ -96,6 +98,31 @@ func TestLookupPeerUID_UsesLsofThenPSAndDoesNotGuess(t *testing.T) {
 	}
 	if _, err := lookupPeerUID(context.Background(), 54000, 99, nil); err == nil || err.Error() != "capture peer lookup is not configured" {
 		t.Fatal(err)
+	}
+}
+
+func TestLookupPeerTupleReadsTheRealLsofOutput(t *testing.T) {
+	if _, err := os.Stat("/usr/sbin/lsof"); err != nil {
+		t.Skip("/usr/sbin/lsof is not on this system")
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	client, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	accepted, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer accepted.Close()
+	pid, uid, err := lookupPeerTuple(context.Background(), accepted.LocalAddr().(*net.TCPAddr), accepted.RemoteAddr().(*net.TCPAddr), 0, defaultPeerCommand)
+	if err != nil || pid != os.Getpid() || uid != os.Getuid() {
+		t.Fatalf("pid %d uid %d err %v", pid, uid, err)
 	}
 }
 

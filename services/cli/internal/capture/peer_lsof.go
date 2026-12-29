@@ -44,8 +44,6 @@ type lsofRecord struct {
 	name string
 }
 
-// parseLsofRecords reads lsof -Fpcn output. A field this format does not
-// define is an error. A name before the first pid is an error.
 func parseLsofRecords(output string) ([]lsofRecord, error) {
 	if output != "" && !strings.HasSuffix(output, "\n") {
 		return nil, fmt.Errorf("lsof output is incomplete")
@@ -81,8 +79,12 @@ func parseLsofRecords(output string) ([]lsofRecord, error) {
 			}
 			recs = append(recs, lsofRecord{pid: cur.pid, name: line[1:]})
 			hasName = true
+		case 'f':
+			if cur == nil {
+				return nil, fmt.Errorf("lsof descriptor before pid")
+			}
 		default:
-			return nil, fmt.Errorf("lsof field %q is not p, c, or n", line)
+			return nil, fmt.Errorf("lsof field %q is not p, c, f, or n", line)
 		}
 	}
 	if cur != nil && !hasName {
