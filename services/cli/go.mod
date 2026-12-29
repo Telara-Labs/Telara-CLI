@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	github.com/AlecAivazis/survey/v2 v2.3.7
 	github.com/Telara-Labs/TAP-Runtime/discover v0.0.0-20261006202100-5a7d6ae3d249
-	github.com/Telara-Labs/vibrations v0.0.0-20261228221103-590431fdbf9a
+	github.com/Telara-Labs/vibrations v0.0.0-20261229153706-3c1a465b31b5
 	github.com/fatih/color v1.18.0
 	github.com/google/cel-go v0.23.2
 	github.com/pelletier/go-toml/v2 v2.2.4
