@@ -56,9 +56,10 @@ func newCoordinationServeCmd() *cobra.Command {
 				return err
 			}
 			opts := coordination.Options{
-				Path:   filepath.Join(dir, "coordination.db"),
-				Policy: coordination.FixedPolicy{Level: level},
-				Sealer: sealer,
+				Path:          filepath.Join(dir, "coordination.db"),
+				Policy:        coordination.FixedPolicy{Level: level},
+				Sealer:        sealer,
+				HotAfterClose: coordination.LocalHotAfterClose,
 			}
 			if hosted {
 				if endpoint == "" {

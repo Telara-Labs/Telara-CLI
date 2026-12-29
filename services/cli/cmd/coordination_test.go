@@ -251,3 +251,26 @@ func TestHostedUplinkSkipsTheAnswerOfAnEarlierCall(t *testing.T) {
 		t.Fatalf("answer = %q, %v", text, err)
 	}
 }
+
+func TestCoordinationServeSessionsStartedTogetherSeeEachOther(t *testing.T) {
+	const sessions = 6
+	dir := t.TempDir()
+	var wg sync.WaitGroup
+	for i := range sessions {
+		wg.Go(func() {
+			serveCoordination(t, dir, fmt.Sprintf("s%d", i),
+				`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"claude-code"}}}`,
+				fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"claim_resource","arguments":{"resource":"src/a.go","note":"note of s%d"}}}`, i))
+		})
+	}
+	wg.Wait()
+	out := serveCoordination(t, dir, "last",
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"codex"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"claim_resource","arguments":{"resource":"src/a.go"}}}`)
+	text := toolText(t, out[1])
+	for i := range sessions {
+		if !strings.Contains(text, fmt.Sprintf("note of s%d", i)) {
+			t.Errorf("the claim of s%d is missing: %s", i, text)
+		}
+	}
+}
