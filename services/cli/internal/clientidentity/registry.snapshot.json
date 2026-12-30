@@ -37,7 +37,13 @@
     {
       "id": "opencode",
       "display_name": "OpenCode",
-      "logo_key": null,
+      "logo_key": "opencode",
+      "kind": "client"
+    },
+    {
+      "id": "grok",
+      "display_name": "Grok",
+      "logo_key": "xai",
       "kind": "client"
     },
     {
@@ -220,6 +226,10 @@
     {
       "substring": "telara-promoted",
       "id": "promoted"
+    },
+    {
+      "substring": "grok",
+      "id": "grok"
     },
     {
       "substring": "claude-code",
