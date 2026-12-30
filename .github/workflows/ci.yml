@@ -65,7 +65,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           dotnet tool install --global wix --version 5.0.2
           Push-Location services/cli
-          go build -o ../../deploy/windows/telara.exe .
+          go build -o ../../deploy/windows/telara.exe ./cmd/server
+          if ($LASTEXITCODE -ne 0) { throw 'build failed' }
           Pop-Location
           Push-Location deploy/windows
           wix build telara.wxs -arch x64 -d Version=0.0.1 -d Binary=telara.exe -o telara.msi
