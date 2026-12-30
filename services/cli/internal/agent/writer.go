@@ -71,6 +71,15 @@ func PlatformToolNames() []string {
 		"telara_handoff_open",
 		"telara_handoff_request",
 		"telara_orchestrate",
+		"telara_agent_messaging",
+		"telara_session_list",
+		"telara_coordination_publish",
+		"telara_open_channel",
+		"telara_join_channel",
+		"telara_list_channels",
+		"telara_write_message",
+		"telara_read_message",
+		"telara_close_channel",
 	}
 }
 
