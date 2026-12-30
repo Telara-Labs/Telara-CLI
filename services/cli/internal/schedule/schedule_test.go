@@ -16,6 +16,7 @@ func withHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	return home
 }
 
@@ -57,6 +58,11 @@ func TestCurrentReportsNotInstalledUnderAnEmptyHomeThenInstalledWhenTheUnitExist
 		if err := os.WriteFile(want, []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
 		}
+	case "windows":
+		if st.Platform != "windows" {
+			t.Fatalf("%+v", st)
+		}
+		return
 	default:
 		if st.Detail != "unsupported" || st.Platform != runtime.GOOS {
 			t.Fatalf("unsupported platform must say so: %+v", st)

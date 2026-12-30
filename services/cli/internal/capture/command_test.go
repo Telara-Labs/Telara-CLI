@@ -10,10 +10,21 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 )
+
+func setTestHome(t *testing.T, home string) {
+	t.Helper()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+}
+
+func modeIs(info os.FileInfo, want os.FileMode) bool {
+	return runtime.GOOS == "windows" || info.Mode().Perm() == want
+}
 
 func readTestState(t *testing.T, home string) State {
 	t.Helper()
@@ -59,7 +70,7 @@ func stubPeerIdentify(t *testing.T) {
 // rightly refuse it.
 func TestRunWithProfilesConfig_RealWiringForwardsUnmodifiedProviderFlow(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	if _, err := EnsurePort(); err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +149,7 @@ func TestRunWithProfilesConfig_RealWiringForwardsUnmodifiedProviderFlow(t *testi
 // port does not write a fresh last_seen for a proxy that never listened.
 func TestRunWithProfilesConfig_FailedBindLeavesLastSeenAlone(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -162,7 +173,7 @@ func TestRunWithProfilesConfig_FailedBindLeavesLastSeenAlone(t *testing.T) {
 // capture_silent measures absence from the actual stop.
 func TestRunWithProfilesConfig_HeartbeatAndStopWriteLastSeen(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	if _, err := EnsurePort(); err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +224,7 @@ func TestRunWithProfilesConfig_HeartbeatAndStopWriteLastSeen(t *testing.T) {
 
 func TestRunWithProfilesConfig_RefusesEmptyAPIURL(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	if _, err := EnsurePort(); err != nil {
 		t.Fatal(err)
 	}

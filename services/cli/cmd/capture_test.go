@@ -423,6 +423,9 @@ func TestCaptureInstallOnWindowsWritesNoClientSetting(t *testing.T) {
 }
 
 func TestCaptureStatus_AlertsOnlyAfterTheProxyHasBeenGone(t *testing.T) {
+	previousOS := captureGOOS
+	captureGOOS = "darwin"
+	t.Cleanup(func() { captureGOOS = previousOS })
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	path := filepath.Join(home, ".telara", "capture", "state.json")
@@ -450,6 +453,9 @@ func TestCaptureStatus_AlertsOnlyAfterTheProxyHasBeenGone(t *testing.T) {
 }
 
 func TestCaptureRunListensUntilCancelled(t *testing.T) {
+	previousOS := captureGOOS
+	captureGOOS = "darwin"
+	t.Cleanup(func() { captureGOOS = previousOS })
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	port, err := capture.EnsurePort()

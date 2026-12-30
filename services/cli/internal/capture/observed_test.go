@@ -57,7 +57,7 @@ func TestObservedStore_FirstSightAndCounters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if !modeIs(info, 0o600) {
 		t.Fatalf("mode %o", info.Mode().Perm())
 	}
 	reopened, err := OpenObservedStore(path)

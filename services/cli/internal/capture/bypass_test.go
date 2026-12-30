@@ -43,14 +43,14 @@ func TestOffline_FileKeepsBypassUntilUpload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if !modeIs(info, 0o600) {
 		t.Fatalf("mode %o", info.Mode().Perm())
 	}
 	dirInfo, err := os.Stat(filepath.Dir(path))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dirInfo.Mode().Perm() != 0o700 {
+	if !modeIs(dirInfo, 0o700) {
 		t.Fatalf("dir mode %o", dirInfo.Mode().Perm())
 	}
 	again, err := readBypassFile(path)

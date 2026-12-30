@@ -7,7 +7,7 @@ import (
 )
 
 func TestRecordLastSeen_KeepsThePort(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setTestHome(t, t.TempDir())
 	path, err := StatePath()
 	if err != nil {
 		t.Fatal(err)
@@ -27,7 +27,7 @@ func TestRecordLastSeen_KeepsThePort(t *testing.T) {
 		t.Fatalf("%+v", st)
 	}
 	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0o600 {
+	if err != nil || !modeIs(info, 0o600) {
 		t.Fatalf("mode %v", info.Mode().Perm())
 	}
 }

@@ -10,11 +10,15 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
 
 func TestNewCSR_WritesA0600KeyAndReusesIt(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows keeps the key in the TPM or a DPAPI protected file")
+	}
 	path := filepath.Join(t.TempDir(), "capture", "issuing.key")
 	store := FileKeyStore{Path: path}
 	first, err := NewCSR(store)

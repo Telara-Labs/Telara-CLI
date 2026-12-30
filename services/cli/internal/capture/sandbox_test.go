@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,6 +17,9 @@ import (
 
 func writeSandboxFixture(t *testing.T, keyMode os.FileMode, listen, method, extra string) string {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("sandbox mode needs Unix file modes")
+	}
 	dir := t.TempDir()
 	key := filepath.Join(dir, "key")
 	if err := os.WriteFile(key, []byte("secret-key-value"), keyMode); err != nil {
@@ -311,7 +315,7 @@ func TestSandboxProxy_WiresResolverAndIdentify(t *testing.T) {
 
 func TestSandboxMode_NoReceiverNoPolling(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

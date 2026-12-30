@@ -136,7 +136,11 @@ func TestStandaloneCaptureSocketLifecycle(t *testing.T) {
 		}
 		return
 	}
-	path := filepath.Join(t.TempDir(), "private.sock")
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "private.sock")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestStandaloneCaptureSocketLifecycle$", "--", "standalone-socket="+path)

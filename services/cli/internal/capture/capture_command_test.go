@@ -93,7 +93,7 @@ func waitFor(t *testing.T, what string, done func() bool) {
 
 func TestShippedCommandIntercepts(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	port, err := EnsurePort()
 	if err != nil {
 		t.Fatal(err)
@@ -195,7 +195,7 @@ func (l *syncedLog) String() string {
 }
 
 func TestUnenrolledTunnelsAndSaysSo(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setTestHome(t, t.TempDir())
 	log := &syncedLog{}
 	proxy := &Proxy{Profile: DefaultProfile, Intercept: deviceTerminator(), Log: log}
 	updates := make(chan ProfileUpdate, 1)

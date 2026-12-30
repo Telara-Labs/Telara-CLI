@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -84,7 +85,7 @@ func TestInstallLaunchdWritesThePlistReloadsItAndIsIdempotent(t *testing.T) {
 	if len(entries) != 1 {
 		t.Fatalf("installing twice must replace the unit, found %d files", len(entries))
 	}
-	if fi, err := os.Stat(filepath.Join(home, ".telara")); err != nil || fi.Mode().Perm() != 0o700 {
+	if fi, err := os.Stat(filepath.Join(home, ".telara")); err != nil || (runtime.GOOS != "windows" && fi.Mode().Perm() != 0o700) {
 		t.Fatalf("the log dir must be private: %v %v", fi, err)
 	}
 }

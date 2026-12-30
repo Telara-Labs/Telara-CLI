@@ -35,7 +35,7 @@ func TestAcceptProfileUpdate_WritesThePinAndStillAppliesIt(t *testing.T) {
 		t.Fatalf("%+v %v", snap, err)
 	}
 	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0o600 {
+	if err != nil || !modeIs(info, 0o600) {
 		t.Fatalf("mode %v %v", info, err)
 	}
 }
