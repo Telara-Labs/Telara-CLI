@@ -17,6 +17,8 @@ type MCPEntry struct {
 	Type    string            // "sse", "http", or "stdio"
 	URL     string            // for type=sse or type=http
 	Headers map[string]string // e.g. {"Authorization": "Bearer ..."}
+
+	HeadersHelper string
 }
 
 // PermissionWriter is an optional interface that AgentWriters can implement

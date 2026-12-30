@@ -1,10 +1,13 @@
 package cmd
 
 import (
+	"fmt"
 	"net/url"
+	"os"
 	"strings"
 
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/agent"
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/clientidentity"
 )
 
 func defaultMCPURL() string {
@@ -82,4 +85,19 @@ func stripSSEFromMCPPath(path string) string {
 		return base
 	}
 	return path
+}
+
+func nameClaudeCodeSessions(detected []agent.AgentWriter) {
+	for _, w := range detected {
+		if w.Name() != clientidentity.ClaudeCode {
+			continue
+		}
+		entries, err := w.Read(agent.ScopeGlobal)
+		if err != nil || entries["telara"].URL == "" || entries["telara"].HeadersHelper != "" {
+			continue
+		}
+		if err := w.Write(agent.ScopeGlobal, "telara", entries["telara"]); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: Claude Code sessions could not be told apart for agent messaging: %v\n", err)
+		}
+	}
 }

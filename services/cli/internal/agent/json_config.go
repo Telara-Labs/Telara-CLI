@@ -100,6 +100,9 @@ func entryToMap(e MCPEntry) map[string]interface{} {
 		}
 		m["headers"] = headers
 	}
+	if e.HeadersHelper != "" {
+		m["headersHelper"] = e.HeadersHelper
+	}
 	return m
 }
 
@@ -115,6 +118,9 @@ func mapToEntry(raw interface{}) (MCPEntry, bool) {
 	}
 	if u, ok := m["url"].(string); ok {
 		entry.URL = u
+	}
+	if helper, ok := m["headersHelper"].(string); ok {
+		entry.HeadersHelper = helper
 	}
 	if h, ok := m["headers"].(map[string]interface{}); ok {
 		entry.Headers = make(map[string]string, len(h))

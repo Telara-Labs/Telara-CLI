@@ -35,6 +35,12 @@
       "cli_symbol": "Windsurf"
     },
     {
+      "id": "opencode",
+      "display_name": "OpenCode",
+      "logo_key": null,
+      "kind": "client"
+    },
+    {
       "id": "vscode",
       "display_name": "VS Code",
       "logo_key": "vscode",
@@ -370,6 +376,10 @@
     {
       "substring": "windsurf",
       "id": "windsurf"
+    },
+    {
+      "substring": "opencode",
+      "id": "opencode"
     },
     {
       "substring": "zed",

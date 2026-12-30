@@ -39,7 +39,7 @@ func newCoordinationServeCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				dir = filepath.Join(base, "coordination")
+				dir = coordinationDir(filepath.Join(base, "coordination"))
 			}
 			if session == "" {
 				b := make([]byte, 6)
@@ -97,10 +97,25 @@ func newCoordinationServeCmd() *cobra.Command {
 	c.Flags().StringVar(&workspace, "workspace", "local", "workspace name")
 	c.Flags().StringVar(&session, "session", "", "session id, generated when empty")
 	c.Flags().StringVar(&dir, "dir", "", "data directory")
-	c.Flags().BoolVar(&hosted, "hosted", false, "publish resource claims to the Telara gateway and allow hosted channels")
+	c.Flags().BoolVar(&hosted, "hosted", false, "also reach sessions on other machines through the Telara gateway")
 	c.Flags().StringVar(&endpoint, "endpoint", "", "gateway MCP URL used with --hosted")
 	c.Flags().StringVar(&keyFile, "key-file", "", "file holding the MCP key used with --hosted")
 	return c
+}
+
+func coordinationDir(own string) string {
+	home, err := os.UserConfigDir()
+	if err != nil {
+		return own
+	}
+	standalone := filepath.Join(home, "vibrations")
+	if _, err := os.Stat(filepath.Join(own, "coordination.db")); err == nil {
+		return own
+	}
+	if _, err := os.Stat(filepath.Join(standalone, "coordination.db")); err == nil {
+		return standalone
+	}
+	return own
 }
 
 type coordinationAuth struct {

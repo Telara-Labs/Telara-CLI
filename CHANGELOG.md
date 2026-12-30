@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Agent sessions in Claude Code, Codex, OpenCode and other clients can message each other through Telara. Ask any connected agent to turn on agent messaging, once, and it is on for all your sessions. Setup on macOS and Linux now also tells Telara which Claude Code session is calling. Run `telara login` again to get it. (TENG-4607)
+- `telara coordination serve --hosted` finds sessions and channels on other machines without `hosted: true`, tells each session at the start that it can message others, and opens the store of the standalone `vibrations` command when that is the only one. (TENG-4607)
 - `telara capture` no longer slows down as the day's list of observed programs and hosts grows. Each entry is checked for secrets once, when it is stored or loaded, instead of on every new connection. (TENG-4465)
 - A handed-off run on this machine now lists the preferences and procedures your team learned for the work before the brief, so Codex and other local agents follow them. A brief whose guidance cannot be read stops the run instead of sending it without that guidance. (TENG-4652)
 - `telara coordination serve` lets agents on one machine see each other's live sessions and resource claims, and exchange short typed messages, through MCP tools. `--hosted` also publishes claims to your Telara gateway when your policy allows it. Uses the open vibrations module. (TENG-4607)

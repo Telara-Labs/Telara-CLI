@@ -1,6 +1,9 @@
 package cmd
 
 import (
+	"os"
+	"runtime"
+	"strings"
 	"testing"
 
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/agent"
@@ -160,5 +163,30 @@ func TestNewMCPEntryForWriterUsesTransportForAgent(t *testing.T) {
 				t.Fatalf("Authorization header = %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+func TestLoginNamesTheSessionsOfAnExistingClaudeCodeSetup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the helper needs a POSIX shell")
+	}
+	t.Setenv("HOME", t.TempDir())
+	w := agent.NewClaudeCodeWriter()
+	path, err := w.ConfigPath(agent.ScopeGlobal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"theme":"dark","mcpServers":{"telara":{"type":"http","url":"https://api.telara.dev/v1/mcp","headers":{"Authorization":"Bearer k"}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nameClaudeCodeSessions([]agent.AgentWriter{w})
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"X-Telara-Conversation", "Bearer k", `"theme"`} {
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("the setup lost or lacks %s: %s", want, raw)
+		}
 	}
 }

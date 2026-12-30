@@ -229,6 +229,62 @@ func TestCoordinationServeForwardsHostedMessages(t *testing.T) {
 	}
 }
 
+func TestCoordinationServeFindsASessionOnAnotherMachine(t *testing.T) {
+	gw := &fakeGateway{reply: "Hosted answer."}
+	srv := httptest.NewServer(gw)
+	defer srv.Close()
+	keyFile := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(keyFile, []byte("k-123\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	init := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"codex"}}}`
+	list := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"session_list","arguments":{}}}`
+	open := `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"open_channel","arguments":{"kind":"direct","peer":"abcdef012345"}}}`
+	write := `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"write_message","arguments":{"channel_id":"c-1","kind":"note","body":"hello"}}}`
+	res := serveHosted(t, srv, keyFile, t.TempDir(), "one", init, list, open, write)
+	if text, _ := res[0]["result"].(map[string]any)["instructions"].(string); !strings.Contains(text, "on other machines") {
+		t.Fatalf("start message = %q", text)
+	}
+	for _, r := range res[1:] {
+		if text := toolText(t, r); !strings.Contains(text, "Hosted answer.") {
+			t.Fatalf("answer = %s", text)
+		}
+	}
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	if len(gw.calls) != 3 {
+		t.Fatalf("gateway calls = %v", gw.calls)
+	}
+}
+
+func TestCoordinationOpensAStandaloneStoreWhenItIsTheOnlyOne(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	t.Setenv("AppData", filepath.Join(home, "config"))
+	base, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, standalone := filepath.Join(home, "telara", "coordination"), filepath.Join(base, "vibrations")
+	create := func(dir string) {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "coordination.db"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, step := range []struct{ create, want string }{{"", own}, {standalone, standalone}, {own, own}} {
+		if step.create != "" {
+			create(step.create)
+		}
+		if got := coordinationDir(own); got != step.want {
+			t.Fatalf("after creating %q the store is %q, want %q", step.create, got, step.want)
+		}
+	}
+}
+
 func TestCoordinationServeRefusesHostedMessagesWithoutTheFlag(t *testing.T) {
 	init := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"codex"}}}`
 	write := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"write_message","arguments":{"hosted":true,"channel_id":"c-1","kind":"note","body":"hello"}}}`

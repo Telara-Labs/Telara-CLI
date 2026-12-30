@@ -3,7 +3,9 @@ package agent
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -1136,5 +1138,56 @@ func TestVSCode_GlobalScopeNeverWritesIntoTheWorkingDirectory(t *testing.T) {
 	}
 	if _, err := w.ConfigPath(ScopeManaged); err == nil {
 		t.Fatal("managed scope must be unsupported for VS Code")
+	}
+}
+
+func TestClaudeCodeSetupNamesEachSession(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the helper needs a POSIX shell")
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+	w := NewClaudeCodeWriter()
+	telara := MCPEntry{Type: "http", URL: "https://api.telara.dev/v1/mcp"}
+	read := func(scope Scope, entry MCPEntry) MCPEntry {
+		t.Helper()
+		if err := w.Write(scope, "telara", entry); err != nil {
+			t.Fatal(err)
+		}
+		got, err := w.Read(scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got["telara"]
+	}
+	helper := read(ScopeGlobal, telara).HeadersHelper
+	run := func() string {
+		out, err := exec.Command("sh", "-c", helper).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		headers := map[string]string{}
+		if err := json.Unmarshal(out, &headers); err != nil {
+			t.Fatalf("%s: %v", out, err)
+		}
+		return headers["X-Telara-Conversation"]
+	}
+	name := run()
+	if !regexp.MustCompile(`^claude-[0-9]+-[A-Za-z0-9]+$`).MatchString(name) || len(name) > 128 {
+		t.Fatalf("session name %q is not usable", name)
+	}
+	if again := run(); again != name {
+		t.Fatalf("one process gave two names, %q and %q", name, again)
+	}
+	if got := read(ScopeProject, telara).HeadersHelper; got != "" {
+		t.Fatalf("a shared project file runs a command: %q", got)
+	}
+	if got := read(ScopeGlobal, MCPEntry{Type: "http", URL: "https://example.com/other"}).HeadersHelper; got != "" {
+		t.Fatalf("another server received the helper: %q", got)
+	}
+	own := telara
+	own.HeadersHelper = "my-helper"
+	if got := read(ScopeGlobal, own).HeadersHelper; got != "my-helper" {
+		t.Fatalf("a chosen helper was replaced: %q", got)
 	}
 }

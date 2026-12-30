@@ -157,6 +157,17 @@ Generate credentials for environments where the CLI isn't available.
 
 ---
 
+## Agent messaging
+
+Agent sessions in any client connected to Telara can see and message each other. Nothing else needs to be installed.
+
+1. Ask any connected agent to turn on agent messaging. That covers all your sessions in every client. Ask it to turn messaging off to stop.
+2. Ask a session to message another one, for example "ask my Codex session if the parser is done". The other session is told on its next Telara call.
+
+It reaches your own sessions. Your organization's policy can also let it reach your team or the whole organization, or turn it off.
+
+To message between sessions on one machine without a Telara connection, use `telara coordination serve` or the open source [vibrations](https://github.com/Telara-Labs/vibrations) command. With `--hosted`, the same tools also reach sessions on other machines.
+
 ## System requirements
 
 - macOS, Linux, or Windows (x86_64 or ARM64)

@@ -5,11 +5,19 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/clientidentity"
 )
 
-const claudeServersKey = "mcpServers"
+const (
+	claudeServersKey    = "mcpServers"
+	claudeSessionHelper = `printf '{"X-Telara-Conversation":"claude-%s-%s"}' "$PPID" "$(LC_ALL=C ps -o lstart= -p "$PPID" | tr -cd '[:alnum:]')"`
+)
+
+func identifiesClaudeSession(cfg MCPEntry) bool {
+	return runtime.GOOS != "windows" && cfg.HeadersHelper == "" && cfg.Type == "http" && strings.HasSuffix(strings.TrimRight(cfg.URL, "/"), "/v1/mcp")
+}
 
 // claudeCodeWriter implements AgentWriter for Claude Code.
 type claudeCodeWriter struct {
@@ -65,6 +73,9 @@ func (w *claudeCodeWriter) Write(scope Scope, serverName string, cfg MCPEntry) e
 	path, err := w.configPath(scope)
 	if err != nil {
 		return err
+	}
+	if scope == ScopeGlobal && identifiesClaudeSession(cfg) {
+		cfg.HeadersHelper = claudeSessionHelper
 	}
 	if err := writeEntry(path, claudeServersKey, serverName, cfg); err != nil {
 		if scope == ScopeManaged && os.IsPermission(err) {

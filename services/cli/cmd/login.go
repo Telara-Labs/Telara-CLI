@@ -268,6 +268,7 @@ func autoWireTools(client *api.Client, tenantID string, force bool) {
 			}
 		}
 		if allWired {
+			nameClaudeCodeSessions(detected)
 			return
 		}
 	}
