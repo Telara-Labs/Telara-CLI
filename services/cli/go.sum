@@ -10,8 +10,8 @@ github.com/Telara-Labs/TAP-Runtime/contract v0.0.0-20261005135826-0e41a67c9fdd h
 github.com/Telara-Labs/TAP-Runtime/contract v0.0.0-20261005135826-0e41a67c9fdd/go.mod h1:2atPpygui15lzVgkvAh6Oj2Cg1UOm8rNZghYNEjs9X4=
 github.com/Telara-Labs/TAP-Runtime/discover v0.0.0-20261006202100-5a7d6ae3d249 h1:iKNlLpMfu+FYyhGxV7uW18aH5tYjhtIbDIUEqOD3gDs=
 github.com/Telara-Labs/TAP-Runtime/discover v0.0.0-20261006202100-5a7d6ae3d249/go.mod h1:3DUQIqn+MbO8HLxn5WGJUo2Fh5bmKaBlpYDvSWRqBmo=
-github.com/Telara-Labs/vibrations v0.0.0-20261230165513-aa78f04ee51f h1:pn//wYY/6AEiaNqCEmK4O3L6isaEhRJ5gavbljAf6ls=
-github.com/Telara-Labs/vibrations v0.0.0-20261230165513-aa78f04ee51f/go.mod h1:bywHWTwMsQALIWtNqVkNu20iMxkL83fxeDcQVrYena4=
+github.com/Telara-Labs/vibrations v0.0.0-20261230173400-9b208605a002 h1:GS+sKvWFrqSkMF6GD545pHWC8hdy8t0ufRVIq4FKqcA=
+github.com/Telara-Labs/vibrations v0.0.0-20261230173400-9b208605a002/go.mod h1:bywHWTwMsQALIWtNqVkNu20iMxkL83fxeDcQVrYena4=
 github.com/antlr4-go/antlr/v4 v4.13.0 h1:lxCg3LAv+EUK6t1i0y1V6/SLeUi0eKEKdhQAlS8TVTI=
 github.com/antlr4-go/antlr/v4 v4.13.0/go.mod h1:pfChB/xh/Unjila75QW7+VU4TSnWnnk9UTnmpPaOR2g=
 github.com/cpuguy83/go-md2man/v2 v2.0.3/go.mod h1:tgQtvFlXSQOSOSIRvRPT7W67SCa46tRHOmNcaadrF8o=

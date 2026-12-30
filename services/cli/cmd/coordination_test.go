@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -55,9 +56,31 @@ func TestCoordinationServeSharesOneStoreBetweenSessions(t *testing.T) {
 		t.Fatalf("second claim lacks the overlap note: %s", text)
 	}
 	list := `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"session_list","arguments":{}}}`
+	in, client := io.Pipe()
+	answers, out := io.Pipe()
+	open := newCoordinationServeCmd()
+	open.SetIn(in)
+	open.SetOut(out)
+	open.SetArgs([]string{"--dir", dir, "--session", "one", "--reach", "own"})
+	done := make(chan error, 1)
+	go func() { done <- open.ExecuteContext(context.Background()) }()
+	if _, err := io.WriteString(client, init+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bufio.NewReader(answers).ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
 	third := serveCoordination(t, dir, "two", init, list)
 	if !strings.Contains(toolText(t, third[1]), `"session":"one"`) {
 		t.Fatalf("session list = %s", toolText(t, third[1]))
+	}
+	client.Close()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	fourth := serveCoordination(t, dir, "two", init, list)
+	if strings.Contains(toolText(t, fourth[1]), `"session":"one"`) {
+		t.Fatalf("a closed session is still listed: %s", toolText(t, fourth[1]))
 	}
 }
 
