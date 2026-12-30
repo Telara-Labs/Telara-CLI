@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `telara capture` no longer slows down as the day's list of observed programs and hosts grows. Each entry is checked for secrets once, when it is stored or loaded, instead of on every new connection. (TENG-4465)
 - A handed-off run on this machine now lists the preferences and procedures your team learned for the work before the brief, so Codex and other local agents follow them. A brief whose guidance cannot be read stops the run instead of sending it without that guidance. (TENG-4652)
 - `telara coordination serve` lets agents on one machine see each other's live sessions and resource claims, and exchange short typed messages, through MCP tools. `--hosted` also publishes claims to your Telara gateway when your policy allows it. Uses the open vibrations module. (TENG-4607)
 - With `telara coordination serve --hosted`, the channel tools and `session_list` accept `hosted: true`, so a local session can exchange messages with sessions connected to your Telara gateway. Text leaves the machine only on a call that sets it. (TENG-4607)

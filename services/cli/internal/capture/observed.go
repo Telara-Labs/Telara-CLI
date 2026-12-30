@@ -119,6 +119,8 @@ func OpenObservedStore(path string) (*ObservedStore, error) {
 			s.withheld[identityWithheld]++
 			continue
 		}
+		obs.ParentChain = redactTexts(obs.ParentChain)
+		obs.Chain = redactChain(obs.Chain)
 		s.observations[pairKey(obs.Pair)] = obs
 	}
 	if plain {

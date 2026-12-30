@@ -111,21 +111,6 @@ func redactEvent(e Event) Event {
 func redactRecord(record any) (any, error) {
 	switch r := record.(type) {
 	case observedFile:
-		kept := []Observation{}
-		withheld := map[string]int{}
-		for reason, count := range r.Withheld {
-			withheld[reason] = count
-		}
-		for _, obs := range r.Observations {
-			if pairHoldsSecret(obs.Pair) {
-				withheld[identityWithheld]++
-				continue
-			}
-			obs.ParentChain = redactTexts(obs.ParentChain)
-			obs.Chain = redactChain(obs.Chain)
-			kept = append(kept, obs)
-		}
-		r.Observations, r.Withheld = kept, withheld
 		return r, nil
 	case []BypassRecord:
 		out := []BypassRecord{}

@@ -1,6 +1,7 @@
 package capture
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -173,4 +174,72 @@ func itoaSmall(n int) string {
 		n /= 10
 	}
 	return string(buf[i:])
+}
+
+func TestObservedStore_NoSecretReachesTheFile(t *testing.T) {
+	secret := "ghp_" + strings.Repeat("a1B2", 9)
+	now := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
+	chain := func() *ProcessChain {
+		return &ProcessChain{
+			Process:   ProcessInfo{PID: 1, Identity: "leaf", Command: []string{"tool", secret}},
+			Ancestors: []ProcessInfo{{PID: 2, Executable: "/opt/" + secret, Identity: "parent"}},
+		}
+	}
+	dirty := Pair{Host: "api.openai.com", Port: 443, ProcessIdentity: "clean", ParentChain: []string{"shell " + secret}, Chain: chain()}
+	held := Pair{Host: "api.openai.com", Port: 443, ProcessIdentity: secret}
+
+	onDisk := func(t *testing.T, path string) string {
+		t.Helper()
+		body, plain, err := readSealed(path)
+		if err != nil || plain {
+			t.Fatalf("plain %v err %v", plain, err)
+		}
+		if strings.Contains(string(body), secret) {
+			t.Fatalf("the secret is in the file: %s", body)
+		}
+		return string(body)
+	}
+
+	t.Run("recorded", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "observed.json")
+		store, err := OpenObservedStore(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 2; i++ {
+			if _, err := store.Record(dirty, 1, false, now); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := store.Record(held, 1, false, now); !errors.Is(err, ErrUnredactable) {
+			t.Fatalf("a secret identity returned %v", err)
+		}
+		if body := onDisk(t, path); !strings.Contains(body, "clean") {
+			t.Fatalf("the clean pair is missing: %s", body)
+		}
+		if store.Withheld()[identityWithheld] != 1 {
+			t.Fatalf("withheld %v", store.Withheld())
+		}
+	})
+
+	t.Run("loaded", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "observed.json")
+		body, err := json.Marshal(observedFile{Day: "2026-12-29", Accepted: 2, Observations: []Observation{{Pair: dirty}, {Pair: held}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		store, err := OpenObservedStore(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if body := onDisk(t, path); !strings.Contains(body, "clean") {
+			t.Fatalf("the clean pair is missing: %s", body)
+		}
+		if store.Withheld()[identityWithheld] != 1 {
+			t.Fatalf("withheld %v", store.Withheld())
+		}
+	})
 }
