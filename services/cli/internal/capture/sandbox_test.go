@@ -15,11 +15,16 @@ import (
 	"time"
 )
 
-func writeSandboxFixture(t *testing.T, keyMode os.FileMode, listen, method, extra string) string {
+func requireSandboxPlatform(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("sandbox mode needs Unix file modes")
 	}
+}
+
+func writeSandboxFixture(t *testing.T, keyMode os.FileMode, listen, method, extra string) string {
+	t.Helper()
+	requireSandboxPlatform(t)
 	dir := t.TempDir()
 	key := filepath.Join(dir, "key")
 	if err := os.WriteFile(key, []byte("secret-key-value"), keyMode); err != nil {
@@ -430,6 +435,7 @@ func TestExchangeWorkloadSession_RefusesWithoutASession(t *testing.T) {
 
 func sandboxOIDC(t *testing.T, home, apiURL, token string) SandboxConfig {
 	t.Helper()
+	requireSandboxPlatform(t)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
