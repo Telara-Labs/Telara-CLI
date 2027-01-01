@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Claude Code sessions in two containers no longer share one session name in Telara, which made them look like a single session that could not message itself. Run `telara install` again in each container to get it. (TENG-4607)
 - Agent sessions in Claude Code, Codex, OpenCode and other clients can message each other through Telara. Ask any connected agent to turn on agent messaging, once, and it is on for all your sessions. Setup on macOS and Linux now also tells Telara which Claude Code session is calling. Run `telara login` again to get it. (TENG-4607)
 - `telara coordination serve --hosted` finds sessions and channels on other machines without `hosted: true`, tells each session at the start that it can message others, and opens the store of the standalone `vibrations` command when that is the only one. (TENG-4607)
 - `telara capture` no longer slows down as the day's list of observed programs and hosts grows. Each entry is checked for secrets once, when it is stored or loaded, instead of on every new connection. (TENG-4465)

@@ -1173,7 +1173,7 @@ func TestClaudeCodeSetupNamesEachSession(t *testing.T) {
 		return headers["X-Telara-Conversation"]
 	}
 	name := run()
-	if !regexp.MustCompile(`^claude-[0-9]+-[A-Za-z0-9]+$`).MatchString(name) || len(name) > 128 {
+	if !regexp.MustCompile(`^claude-[0-9]+-[A-Za-z0-9]+-[0-9]+$`).MatchString(name) || len(name) > 128 {
 		t.Fatalf("session name %q is not usable", name)
 	}
 	if again := run(); again != name {
@@ -1189,5 +1189,51 @@ func TestClaudeCodeSetupNamesEachSession(t *testing.T) {
 	own.HeadersHelper = "my-helper"
 	if got := read(ScopeGlobal, own).HeadersHelper; got != "my-helper" {
 		t.Fatalf("a chosen helper was replaced: %q", got)
+	}
+}
+
+func TestClaudeCodeSessionNamesDifferBetweenComputersWithoutPS(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the session name helper is not written on Windows")
+	}
+	shell, err := exec.LookPath("sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nameOn := func(computer string) string {
+		tools := t.TempDir()
+		for _, tool := range []string{"tr", "cksum"} {
+			path, err := exec.LookPath(tool)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(path, filepath.Join(tools, tool)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(tools, "uname"), []byte("#!"+shell+"\necho "+computer+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(shell, "-c", claudeSessionHelper)
+		cmd.Env = []string{"PATH=" + tools}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		var headers map[string]string
+		if err := json.Unmarshal(out, &headers); err != nil {
+			t.Fatalf("the helper must write only JSON: %v: %s", err, out)
+		}
+		name := headers["X-Telara-Conversation"]
+		if !regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`).MatchString(name) {
+			t.Fatalf("the gateway would refuse the name %q", name)
+		}
+		if strings.Contains(name, computer) {
+			t.Fatalf("the name must not carry the computer's own name: %q", name)
+		}
+		return name
+	}
+	if one, two := nameOn("first-computer"), nameOn("second-computer"); one == two {
+		t.Fatalf("two computers share the session name %q", one)
 	}
 }

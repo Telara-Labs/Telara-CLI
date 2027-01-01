@@ -12,7 +12,7 @@ import (
 
 const (
 	claudeServersKey    = "mcpServers"
-	claudeSessionHelper = `printf '{"X-Telara-Conversation":"claude-%s-%s"}' "$PPID" "$(LC_ALL=C ps -o lstart= -p "$PPID" | tr -cd '[:alnum:]')"`
+	claudeSessionHelper = `printf '{"X-Telara-Conversation":"claude-%s-%s-%s"}' "$PPID" "$(LC_ALL=C ps -o lstart= -p "$PPID" 2>/dev/null | tr -cd '[:alnum:]')" "$(uname -n | cksum | tr -cd '[:digit:]')"`
 )
 
 func identifiesClaudeSession(cfg MCPEntry) bool {
