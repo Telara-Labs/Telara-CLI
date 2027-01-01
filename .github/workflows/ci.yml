@@ -59,6 +59,13 @@ jobs:
       - name: Test capture on Windows
         run: cd services/cli && go test ./internal/capture/... ./internal/schedule/... -count=1
 
+      - name: Test app setup and agent messaging on Windows
+        run: |
+          cd services/cli
+          go test ./internal/agent/... -count=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test ./cmd -run Coordination -count=1
+
       - name: Build the installer
         shell: pwsh
         run: |

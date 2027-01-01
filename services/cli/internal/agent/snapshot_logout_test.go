@@ -7,7 +7,7 @@ import (
 
 func TestSaveLogoutSnapshotRetainsOtherLocationsAndReplacesCurrent(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
 	old := []SnapshotEntry{
 		{Tool: "codex", Scope: "global", ServerName: "telara", Entry: MCPEntry{URL: "old"}},
@@ -28,7 +28,7 @@ func TestSaveLogoutSnapshotRetainsOtherLocationsAndReplacesCurrent(t *testing.T)
 
 func TestSaveLogoutSnapshotKeepsDifferentTenantsSeparate(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
 	old := []SnapshotEntry{{Tool: "codex", Scope: "global", ServerName: "telara", Entry: MCPEntry{URL: "original"}}}
 	if err := SaveSnapshot(old, "user", "tenant-a"); err != nil {
@@ -59,7 +59,7 @@ func TestSaveLogoutSnapshotKeepsDifferentTenantsSeparate(t *testing.T) {
 
 func TestWorkspaceSnapshotMigratesLegacyWithoutResurrectingIt(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
 	old := []SnapshotEntry{{Tool: "codex", Scope: "global", ServerName: "telara"}}
 	if err := SaveSnapshot(old, "user", "tenant"); err != nil {

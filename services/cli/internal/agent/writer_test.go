@@ -53,7 +53,7 @@ func assertEntry(t *testing.T, got map[string]MCPEntry, name string, want MCPEnt
 
 func TestClaudeCode_Global_WriteReadRemove(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 
 	w := NewClaudeCodeWriter()
 	entry := sampleEntry()
@@ -84,7 +84,7 @@ func TestClaudeCode_Global_WriteReadRemove(t *testing.T) {
 
 func TestClaudeCode_Project_WriteReadRemove(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 	t.Chdir(tmpDir)
 
 	w := NewClaudeCodeWriter()
@@ -116,7 +116,7 @@ func TestClaudeCode_Project_WriteReadRemove(t *testing.T) {
 
 func TestClaudeCode_Managed_ConfigPath(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 
 	w := NewClaudeCodeWriter()
 	path, err := w.ConfigPath(ScopeManaged)
@@ -140,7 +140,7 @@ func TestClaudeCode_Managed_ConfigPath(t *testing.T) {
 
 func TestClaudeCode_Global_WriteRemovePermissions(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 
 	w := NewClaudeCodeWriter()
 	if err := w.Write(ScopeGlobal, "telara", sampleEntry()); err != nil {
@@ -196,7 +196,7 @@ func TestClaudeCode_Global_WriteRemovePermissions(t *testing.T) {
 
 func TestClaudeCode_Project_WritePermissions(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 	t.Chdir(tmpDir)
 
 	w := NewClaudeCodeWriter()
@@ -228,7 +228,7 @@ func TestClaudeCode_Project_WritePermissions(t *testing.T) {
 
 func TestCursor_Global_WriteReadRemove(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 
 	w := NewCursorWriter()
 	entry := sampleEntry()
@@ -259,7 +259,7 @@ func TestCursor_Global_WriteReadRemove(t *testing.T) {
 
 func TestCursor_Project_WriteReadRemove(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 	t.Chdir(tmpDir)
 
 	w := NewCursorWriter()
@@ -291,7 +291,7 @@ func TestCursor_Project_WriteReadRemove(t *testing.T) {
 
 func TestCursor_Managed_Unsupported(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 
 	w := NewCursorWriter()
 	if err := w.Write(ScopeManaged, "telara", sampleEntry()); err == nil {
@@ -301,7 +301,7 @@ func TestCursor_Managed_Unsupported(t *testing.T) {
 
 func TestCursor_WriteRemovePermissions(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 
 	w := NewCursorWriter()
 	if err := w.Write(ScopeGlobal, "telara", sampleEntry()); err != nil {
@@ -362,7 +362,7 @@ func TestCursor_WriteRemovePermissions(t *testing.T) {
 
 func TestWindsurf_Global_WriteReadRemove(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 
 	w := NewWindsurfWriter()
 	entry := sampleEntry()
@@ -393,7 +393,7 @@ func TestWindsurf_Global_WriteReadRemove(t *testing.T) {
 
 func TestWindsurf_Project_WriteReadRemove(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 	t.Chdir(tmpDir)
 
 	w := NewWindsurfWriter()
@@ -425,7 +425,7 @@ func TestWindsurf_Project_WriteReadRemove(t *testing.T) {
 
 func TestWindsurf_Managed_Unsupported(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 
 	w := NewWindsurfWriter()
 	if err := w.Write(ScopeManaged, "telara", sampleEntry()); err == nil {
@@ -435,7 +435,7 @@ func TestWindsurf_Managed_Unsupported(t *testing.T) {
 
 func TestWindsurf_WriteRemovePermissions(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 
 	w := NewWindsurfWriter()
 	if err := w.Write(ScopeGlobal, "telara", sampleEntry()); err != nil {
@@ -496,7 +496,7 @@ func TestWindsurf_WriteRemovePermissions(t *testing.T) {
 
 func TestVSCode_Project_WriteReadRemove(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 	t.Chdir(tmpDir)
 
 	w := NewVSCodeWriter()
@@ -528,7 +528,7 @@ func TestVSCode_Project_WriteReadRemove(t *testing.T) {
 
 func TestVSCode_UsesServersKey(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 	t.Chdir(tmpDir)
 
 	w := NewVSCodeWriter()
@@ -552,7 +552,7 @@ func TestVSCode_UsesServersKey(t *testing.T) {
 
 func TestClaudeCode_Global_PreservesExistingTopLevelKeys(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 
 	// Simulate a pre-existing ~/.claude.json with user settings.
 	existing := map[string]any{
@@ -593,7 +593,7 @@ func TestClaudeCode_Global_PreservesExistingTopLevelKeys(t *testing.T) {
 
 func TestClaudeCode_ConfigAndSettingsAreSeparateFiles(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 
 	w := NewClaudeCodeWriter()
 	if err := w.Write(ScopeGlobal, "telara", sampleEntry()); err != nil {
@@ -634,7 +634,7 @@ func TestClaudeCode_ConfigAndSettingsAreSeparateFiles(t *testing.T) {
 
 func TestWrite_PreservesExistingEntries(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 
 	w := NewClaudeCodeWriter()
 	first := MCPEntry{Type: "sse", URL: "https://first.example.com"}
@@ -655,9 +655,16 @@ func TestWrite_PreservesExistingEntries(t *testing.T) {
 	assertEntry(t, got, "second", second)
 }
 
+func setHome(t *testing.T, home string) {
+	t.Helper()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+}
+
 func TestRead_MissingFile_ReturnsEmpty(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 	t.Chdir(tmpDir)
 
 	for _, w := range AllWriters() {
@@ -673,7 +680,7 @@ func TestRead_MissingFile_ReturnsEmpty(t *testing.T) {
 
 func TestRemove_MissingEntry_IsNoOp(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 	t.Chdir(tmpDir)
 
 	for _, w := range AllWriters() {
@@ -687,7 +694,7 @@ func TestRemove_MissingEntry_IsNoOp(t *testing.T) {
 
 func TestCodex_Global_WriteReadRemove(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 
 	w := NewCodexWriter()
 	entry := codexSampleEntry()
@@ -718,7 +725,7 @@ func TestCodex_Global_WriteReadRemove(t *testing.T) {
 
 func TestCodex_Project_WriteReadRemove(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 	t.Chdir(tmpDir)
 
 	w := NewCodexWriter()
@@ -750,7 +757,7 @@ func TestCodex_Project_WriteReadRemove(t *testing.T) {
 
 func TestCodex_Managed_Unsupported(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 
 	w := NewCodexWriter()
 	if err := w.Write(ScopeManaged, "telara", codexSampleEntry()); err == nil {
@@ -760,7 +767,7 @@ func TestCodex_Managed_Unsupported(t *testing.T) {
 
 func TestCodex_WriteRemovePermissions(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 
 	w := NewCodexWriter()
 	if err := w.Write(ScopeGlobal, "telara", codexSampleEntry()); err != nil {
@@ -819,7 +826,7 @@ func TestCodex_WriteRemovePermissions(t *testing.T) {
 
 func TestCodex_Global_PreservesExistingTOMLKeys(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 
 	// Write pre-existing TOML content.
 	codexDir := filepath.Join(tmpDir, ".codex")
@@ -855,7 +862,7 @@ func TestCodex_Global_PreservesExistingTOMLKeys(t *testing.T) {
 
 func TestCodex_TOMLFormat(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 
 	w := NewCodexWriter()
 	if err := w.Write(ScopeGlobal, "telara", codexSampleEntry()); err != nil {
@@ -882,7 +889,7 @@ func TestCodex_TOMLFormat(t *testing.T) {
 
 func TestGemini_Global_WriteReadRemove(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 
 	w := NewGeminiWriter()
 	entry := sampleEntry()
@@ -913,7 +920,7 @@ func TestGemini_Global_WriteReadRemove(t *testing.T) {
 
 func TestGemini_Project_WriteReadRemove(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 	t.Chdir(tmpDir)
 
 	w := NewGeminiWriter()
@@ -945,7 +952,7 @@ func TestGemini_Project_WriteReadRemove(t *testing.T) {
 
 func TestGemini_Managed_Unsupported(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 
 	w := NewGeminiWriter()
 	if err := w.Write(ScopeManaged, "telara", sampleEntry()); err == nil {
@@ -955,7 +962,7 @@ func TestGemini_Managed_Unsupported(t *testing.T) {
 
 func TestGemini_WriteRemovePermissions(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 
 	w := NewGeminiWriter()
 	if err := w.Write(ScopeGlobal, "telara", sampleEntry()); err != nil {
@@ -1008,7 +1015,7 @@ func TestGemini_WriteRemovePermissions(t *testing.T) {
 
 func TestAmazonQ_Global_WriteReadRemove(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 
 	w := NewAmazonQWriter()
 	entry := sampleEntry()
@@ -1039,7 +1046,7 @@ func TestAmazonQ_Global_WriteReadRemove(t *testing.T) {
 
 func TestAmazonQ_Project_WriteReadRemove(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 	t.Chdir(tmpDir)
 
 	w := NewAmazonQWriter()
@@ -1071,7 +1078,7 @@ func TestAmazonQ_Project_WriteReadRemove(t *testing.T) {
 
 func TestAmazonQ_Managed_Unsupported(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 
 	w := NewAmazonQWriter()
 	if err := w.Write(ScopeManaged, "telara", sampleEntry()); err == nil {
@@ -1092,7 +1099,7 @@ func TestAmazonQ_NoPermissionWriter(t *testing.T) {
 func TestVSCode_GlobalScopeNeverWritesIntoTheWorkingDirectory(t *testing.T) {
 	home := t.TempDir()
 	repo := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
 	t.Setenv("XDG_CONFIG_HOME", "")
 	prev, err := os.Getwd()
@@ -1127,7 +1134,7 @@ func TestClaudeCodeSetupNamesEachSession(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the helper needs a POSIX shell")
 	}
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	t.Chdir(t.TempDir())
 	w := NewClaudeCodeWriter()
 	telara := MCPEntry{Type: "http", URL: "https://api.telara.dev/v1/mcp"}
@@ -1222,7 +1229,7 @@ func TestClaudeCodeSessionNamesDifferBetweenComputersWithoutPS(t *testing.T) {
 
 func TestOpenCodeSetupKeepsTheRestOfTheFile(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	path := filepath.Join(home, ".config", "opencode", "opencode.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
@@ -1259,7 +1266,7 @@ func TestOpenCodeSetupKeepsTheRestOfTheFile(t *testing.T) {
 
 func TestOpenCodeSetupRefusesWhenTheOtherFileWouldWin(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	path := filepath.Join(home, ".config", "opencode", "opencode.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
@@ -1281,7 +1288,7 @@ func TestOpenCodeSetupRefusesWhenTheOtherFileWouldWin(t *testing.T) {
 
 func TestGrokSetupKeepsTheRestOfTheFile(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	path := filepath.Join(home, ".grok", "config.toml")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
@@ -1319,7 +1326,7 @@ func TestGrokSetupKeepsTheRestOfTheFile(t *testing.T) {
 
 func TestOpenCodeSetupFollowsTheFormTheFileUses(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	path := filepath.Join(home, ".config", "opencode", "opencode.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)

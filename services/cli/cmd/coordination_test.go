@@ -283,6 +283,7 @@ func TestCoordinationServeFindsASessionOnAnotherMachine(t *testing.T) {
 func TestCoordinationOpensAStandaloneStoreWhenItIsTheOnlyOne(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
 	t.Setenv("AppData", filepath.Join(home, "config"))
 	base, err := os.UserConfigDir()

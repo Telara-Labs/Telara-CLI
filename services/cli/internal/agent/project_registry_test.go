@@ -10,7 +10,7 @@ import (
 func TestProjectRegistry(t *testing.T) {
 	// Use a temp dir as home so ConfigDir resolves inside it.
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpDir, ".config"))
 
 	// Register a project.
@@ -67,7 +67,7 @@ func TestProjectRegistry(t *testing.T) {
 
 func TestProjectRegistryFileFormat(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpDir, ".config"))
 
 	_ = RegisterProject("/tmp/proj", "vscode")

@@ -9,7 +9,7 @@ import (
 )
 
 func TestCorruptWiredStateIsNotOverwritten(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	dir, err := config.ConfigDir()
 	if err != nil {
