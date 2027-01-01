@@ -158,7 +158,20 @@ func SkillRoots() []string {
 func ScanSkills() []ConfigScanResult {
 	specs := allSkillSpecs()
 	results := make([]ConfigScanResult, 0, len(specs))
+	owned := map[string]bool{}
 	for _, spec := range specs {
+		if spec.scope == ScopeGlobalSkills || spec.scope == ScopeGlobalSharedSkills {
+			owned[personalPathKey(spec.clientFamily, spec.path)] = true
+		}
+	}
+	for _, spec := range specs {
+		project := spec.scope == ScopeProjectSkills || spec.scope == ScopeProjectSharedSkills
+		if project && owned[personalPathKey(spec.clientFamily, spec.path)] {
+			results = append(results, ConfigScanResult{
+				ClientFamily: spec.clientFamily, Scope: spec.scope, PathClass: PathClass(spec.path), Status: ScanFileAbsent,
+			})
+			continue
+		}
 		results = append(results, scanSkillRoot(spec))
 	}
 	return results

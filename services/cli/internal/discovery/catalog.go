@@ -23,6 +23,7 @@ type catalogFileSource struct {
 	ConfigPaths     []string
 	LocationKeyed   bool
 	Resources       []aiEstateResourceSpec
+	personalPaths   map[string]bool
 }
 
 // aiEstateResourceSpec is the small, closed subset of the integration

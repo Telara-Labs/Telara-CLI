@@ -125,12 +125,34 @@ func ScanAll() []ConfigScanResult {
 			ErrorClass:   "catalog_load_failed",
 		}}
 	}
+	owned := personalConfigPaths(sources)
 	results := make([]ConfigScanResult, 0, len(sources))
 	for _, src := range sources {
+		src.personalPaths = owned
 		results = append(results, scanCatalogSource(src))
 	}
 	results = append(results, scanClaudeProjects())
 	return results
+}
+
+func personalConfigPaths(sources []catalogFileSource) map[string]bool {
+	owned := map[string]bool{}
+	for _, src := range sources {
+		if src.Scope != ScopeGlobal {
+			continue
+		}
+		for _, raw := range src.ConfigPaths {
+			owned[personalPathKey(src.ClientID, resolveConfigPath(raw))] = true
+		}
+	}
+	return owned
+}
+
+func personalPathKey(clientID, path string) string {
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
+	return clientID + "\x00" + filepath.Clean(path)
 }
 
 // scanCatalogSource reads every candidate in a scope. A failed candidate
@@ -157,6 +179,9 @@ func scanCatalogSource(src catalogFileSource) ConfigScanResult {
 			continue
 		}
 		seen[path] = true
+		if src.Scope == ScopeProject && src.personalPaths[personalPathKey(src.ClientID, path)] {
+			continue
+		}
 		data, err := readConfigFile(path)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -248,5 +249,46 @@ func writeFixture(t *testing.T, path string, contents string) {
 	}
 	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
 		t.Fatalf("write fixture: %v", err)
+	}
+}
+
+func TestScanFromTheHomeFolderReportsEachFileOnce(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	write := func(path, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(home, ".cursor", "mcp.json"), `{"mcpServers":{"personal":{"command":"npx"}}}`)
+	write(filepath.Join(home, ".cursor", "skills", "notes", "SKILL.md"), "---\nname: notes\ndescription: d\n---\nbody\n")
+	project := filepath.Join(home, "work")
+	write(filepath.Join(project, ".cursor", "mcp.json"), `{"mcpServers":{"shared":{"command":"npx"}}}`)
+
+	count := func() (servers []string, skills int) {
+		for _, result := range ScanAll() {
+			for _, server := range result.Servers {
+				servers = append(servers, result.Scope+"/"+server.ServerName)
+			}
+		}
+		for _, result := range ScanSkills() {
+			skills += len(result.Skills)
+		}
+		return servers, skills
+	}
+
+	t.Chdir(home)
+	servers, skills := count()
+	if want := []string{"global/personal"}; !slices.Equal(servers, want) || skills != 1 {
+		t.Fatalf("scan from the home folder = %v and %d skills, want %v and 1", servers, skills, want)
+	}
+	t.Chdir(project)
+	servers, skills = count()
+	if want := []string{"global/personal", "project/shared"}; !slices.Equal(servers, want) || skills != 1 {
+		t.Fatalf("scan from a project = %v and %d skills, want %v and 1", servers, skills, want)
 	}
 }
