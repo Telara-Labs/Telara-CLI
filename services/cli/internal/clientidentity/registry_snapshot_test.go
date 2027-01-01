@@ -44,7 +44,7 @@ func TestRegistrySnapshotMatchesWritersAndDiscovery(t *testing.T) {
 	for _, writer := range agent.AllWriters() {
 		writers = append(writers, writer.Name())
 	}
-	discovered := []string{discovery.ClientClaudeCode, discovery.ClientCursor, discovery.ClientWindsurf, discovery.ClientVSCode, discovery.ClientCodex, discovery.ClientGemini, discovery.ClientAmazonQ}
+	discovered := []string{discovery.ClientClaudeCode, discovery.ClientCursor, discovery.ClientWindsurf, discovery.ClientVSCode, discovery.ClientCodex, discovery.ClientGemini, discovery.ClientAmazonQ, discovery.ClientOpenCode, discovery.ClientGrok}
 	sort.Strings(expected)
 	sort.Strings(writers)
 	sort.Strings(discovered)

@@ -32,6 +32,7 @@ type catalogFileSource struct {
 type aiEstateResourceSpec struct {
 	Kind             string
 	ItemsPath        string
+	GroupKey         string
 	IDField          string
 	IDFallbackFields []string
 	IDFallbackPrefix string
@@ -114,11 +115,23 @@ func cliFileSources() []catalogFileSource {
 		mcpObjectSource("vscode", ClientVSCode, ScopeProject, []string{".vscode/mcp.json"}, "servers"),
 		locationKeyed(mcpObjectSource("vscode", ClientVSCode, ScopeGlobal, []string{vscodeUserDir(runtime.GOOS) + "/mcp.json"}, "servers")),
 		mcpObjectSource("claude_desktop", ClientClaudeDesktop, ScopeGlobal, []string{appConfigDir(runtime.GOOS, "Claude") + "/claude_desktop_config.json"}, "mcpServers"),
+		mcpObjectSource("grok", ClientGrok, ScopeGlobal, []string{"~/.grok/config.toml"}, "mcp_servers"),
+		mcpObjectSource("grok", ClientGrok, ScopeProject, []string{".grok/config.toml"}, "mcp_servers"),
 		mcpObjectSource("zed", ClientZed, ScopeGlobal, []string{zedSettingsPath(runtime.GOOS)}, "context_servers"),
 		mcpObjectSource("zed", ClientZed, ScopeProject, []string{".zed/settings.json"}, "context_servers"),
-		locationKeyed(mcpObjectSource("opencode", ClientOpenCode, ScopeGlobal, []string{"~/.config/opencode/opencode.json", "~/.config/opencode/opencode.jsonc"}, "mcp")),
-		locationKeyed(mcpObjectSource("opencode", ClientOpenCode, ScopeProject, []string{"opencode.json", "opencode.jsonc"}, "mcp")),
+		openCodeSource(ScopeGlobal, []string{"~/.config/opencode/opencode.json", "~/.config/opencode/opencode.jsonc"}),
+		openCodeSource(ScopeProject, []string{"opencode.json", "opencode.jsonc"}),
 	}
+}
+
+func openCodeSource(scope string, paths []string) catalogFileSource {
+	src := locationKeyed(mcpObjectSource("opencode", ClientOpenCode, scope, paths, "mcp"))
+	for i := range src.Resources {
+		if src.Resources[i].ItemsPath != "" {
+			src.Resources[i].GroupKey = "servers"
+		}
+	}
+	return src
 }
 
 func locationKeyed(src catalogFileSource) catalogFileSource {

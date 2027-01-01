@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `telara login` and `telara install` now set up OpenCode and Grok. Setup for OpenCode stops with the file name when an `opencode.jsonc` entry would win over it. `telara scan` reads the MCP servers of Grok, and those OpenCode 2 writes under `mcp.servers`. (TENG-4607)
 - Claude Code sessions in two containers no longer share one session name in Telara, which made them look like a single session that could not message itself. Run `telara install` again in each container to get it. (TENG-4607)
 - Agent sessions in Claude Code, Codex, OpenCode and other clients can message each other through Telara. Ask any connected agent to turn on agent messaging, once, and it is on for all your sessions. Setup on macOS and Linux now also tells Telara which Claude Code session is calling. Run `telara login` again to get it. (TENG-4607)
 - `telara coordination serve --hosted` finds sessions and channels on other machines without `hosted: true`, tells each session at the start that it can message others, and opens the store of the standalone `vibrations` command when that is the only one. (TENG-4607)

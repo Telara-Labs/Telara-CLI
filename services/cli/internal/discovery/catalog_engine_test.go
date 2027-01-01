@@ -593,8 +593,8 @@ func TestCLIRegistryIsLocalAndExecutable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fileSources: %v", err)
 	}
-	if len(sources) != 27 {
-		t.Fatalf("CLI registry has %d sources, want 27", len(sources))
+	if len(sources) != 29 {
+		t.Fatalf("CLI registry has %d sources, want 29", len(sources))
 	}
 	for _, s := range sources {
 		if s.IntegrationName == "" || s.ClientID == "" || s.Scope == "" || len(s.ConfigPaths) == 0 || len(s.Resources) == 0 {
@@ -852,6 +852,25 @@ func TestDeviceClientShapesAreReadWithCommentsAndCommandLists(t *testing.T) {
 			requireStatus(t, result, ScanOK)
 			if len(result.Servers) != 1 || result.Servers[0].CommandIdentity != c.command || result.Servers[0].CredentialHint != c.credential {
 				t.Fatalf("%+v", result.Servers)
+			}
+		})
+	}
+}
+
+func TestOpenCodeServersAreReadInBothFileForms(t *testing.T) {
+	for name, body := range map[string]string{
+		"flat":               `{"mcp":{"a":{"type":"remote","url":"https://a.example/mcp"},"b":{"type":"local","command":["npx","-y","pkg"]}}}`,
+		"grouped":            `{"mcp":{"servers":{"a":{"type":"remote","url":"https://a.example/mcp"},"b":{"type":"local","command":["npx","-y","pkg"]}}}}`,
+		"both":               `{"mcp":{"a":{"type":"remote","url":"https://a.example/mcp"},"servers":{"b":{"type":"local","command":["npx","-y","pkg"]}}}}`,
+		"a server so called": `{"mcp":{"a":{"type":"remote","url":"https://a.example/mcp"},"servers":{"type":"local","command":["npx","-y","pkg"]}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "opencode.json")
+			writeFixture(t, path, body)
+			result := scanCatalogSource(openCodeSource(ScopeGlobal, []string{path}))
+			requireStatus(t, result, ScanOK)
+			if len(result.Servers) != 2 || result.DroppedRecords != 0 {
+				t.Fatalf("dropped %d, %+v", result.DroppedRecords, result.Servers)
 			}
 		})
 	}

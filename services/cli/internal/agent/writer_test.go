@@ -660,16 +660,7 @@ func TestRead_MissingFile_ReturnsEmpty(t *testing.T) {
 	t.Setenv("HOME", tmpDir)
 	t.Chdir(tmpDir)
 
-	writers := []AgentWriter{
-		NewClaudeCodeWriter(),
-		NewCursorWriter(),
-		NewWindsurfWriter(),
-		NewVSCodeWriter(),
-		NewCodexWriter(),
-		NewGeminiWriter(),
-		NewAmazonQWriter(),
-	}
-	for _, w := range writers {
+	for _, w := range AllWriters() {
 		got, err := w.Read(ScopeProject)
 		if err != nil {
 			t.Errorf("%s: Read on missing file returned error: %v", w.Name(), err)
@@ -685,16 +676,7 @@ func TestRemove_MissingEntry_IsNoOp(t *testing.T) {
 	t.Setenv("HOME", tmpDir)
 	t.Chdir(tmpDir)
 
-	writers := []AgentWriter{
-		NewClaudeCodeWriter(),
-		NewCursorWriter(),
-		NewWindsurfWriter(),
-		NewVSCodeWriter(),
-		NewCodexWriter(),
-		NewGeminiWriter(),
-		NewAmazonQWriter(),
-	}
-	for _, w := range writers {
+	for _, w := range AllWriters() {
 		if err := w.Remove(ScopeProject, "nonexistent"); err != nil {
 			t.Errorf("%s: Remove on missing entry returned error: %v", w.Name(), err)
 		}
@@ -1235,5 +1217,139 @@ func TestClaudeCodeSessionNamesDifferBetweenComputersWithoutPS(t *testing.T) {
 	}
 	if one, two := nameOn("first-computer"), nameOn("second-computer"); one == two {
 		t.Fatalf("two computers share the session name %q", one)
+	}
+}
+
+func TestOpenCodeSetupKeepsTheRestOfTheFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, ".config", "opencode", "opencode.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"theme":"dark","mcp":{"own":{"type":"local","command":["own"]}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := NewOpenCodeWriter()
+	entry := codexSampleEntry()
+	if err := w.Write(ScopeGlobal, "telara", entry); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := readJSONConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	servers := getServersMap(raw, "mcp")
+	telara, _ := servers["telara"].(map[string]interface{})
+	if raw["theme"] != "dark" || servers["own"] == nil || telara["type"] != "remote" || telara["enabled"] != true || telara["url"] != entry.URL {
+		t.Fatalf("unexpected file: %v", raw)
+	}
+	got, err := w.Read(ScopeGlobal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEntry(t, got, "telara", entry)
+	if err := w.Remove(ScopeGlobal, "telara"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = w.Read(ScopeGlobal); err != nil || len(got) != 1 {
+		t.Fatalf("after removal: %v %v", got, err)
+	}
+}
+
+func TestOpenCodeSetupRefusesWhenTheOtherFileWouldWin(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, ".config", "opencode", "opencode.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	w := NewOpenCodeWriter()
+	if err := os.WriteFile(path+"c", []byte("{\n// kept\n\"theme\":\"dark\"}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Write(ScopeGlobal, "telara", codexSampleEntry()); err != nil {
+		t.Fatalf("a file without our entry must not stop setup: %v", err)
+	}
+	if err := os.WriteFile(path+"c", []byte(`{"mcp":{"telara":{"type":"remote","url":"https://old.example"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Write(ScopeGlobal, "telara", codexSampleEntry()); err == nil || !strings.Contains(err.Error(), "opencode.jsonc") {
+		t.Fatalf("err = %v, want the file that overrides ours", err)
+	}
+}
+
+func TestGrokSetupKeepsTheRestOfTheFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, ".grok", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("[ui]\ntheme = \"dark\"\n[mcp_servers.own]\ncommand = \"own\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := NewGrokWriter()
+	entry := codexSampleEntry()
+	if err := w.Write(ScopeGlobal, "telara", entry); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := readTOMLConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	servers := getServersMap(raw, "mcp_servers")
+	telara, _ := servers["telara"].(map[string]interface{})
+	headers, _ := telara["headers"].(map[string]interface{})
+	if raw["ui"] == nil || servers["own"] == nil || telara["enabled"] != true || telara["type"] != nil || headers["Authorization"] != entry.Headers["Authorization"] {
+		t.Fatalf("unexpected file: %v", raw)
+	}
+	got, err := w.Read(ScopeGlobal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEntry(t, got, "telara", entry)
+	if err := w.Remove(ScopeGlobal, "telara"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = w.Read(ScopeGlobal); err != nil || len(got) != 1 {
+		t.Fatalf("after removal: %v %v", got, err)
+	}
+}
+
+func TestOpenCodeSetupFollowsTheFormTheFileUses(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, ".config", "opencode", "opencode.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"mcp":{"telara":{"type":"remote","url":"https://old.example"},"servers":{"own":{"type":"local","command":["own"]}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := NewOpenCodeWriter()
+	entry := codexSampleEntry()
+	if err := w.Write(ScopeGlobal, "telara", entry); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := readJSONConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	servers := getServersMap(raw, "mcp")
+	group := getServersMap(servers, "servers")
+	if servers["telara"] != nil || group["telara"] == nil || group["own"] == nil {
+		t.Fatalf("unexpected file: %v", raw)
+	}
+	got, err := w.Read(ScopeGlobal)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("read %v %v", got, err)
+	}
+	assertEntry(t, got, "telara", entry)
+	if err := w.Remove(ScopeGlobal, "telara"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = w.Read(ScopeGlobal); err != nil || len(got) != 1 {
+		t.Fatalf("after removal: %v %v", got, err)
 	}
 }

@@ -181,6 +181,8 @@ var agentNames = map[string]string{
 	"code":         clientidentity.VSCode,
 	"gemini":       clientidentity.Gemini,
 	"amazon-q":     clientidentity.AmazonQ,
+	"opencode":     clientidentity.OpenCode,
+	"grok":         clientidentity.Grok,
 	"qchat":        clientidentity.AmazonQ,
 }
 

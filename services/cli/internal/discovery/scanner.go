@@ -46,13 +46,14 @@ const (
 	ClientCodex      = clientidentity.Codex
 	ClientGemini     = clientidentity.Gemini
 	ClientAmazonQ    = clientidentity.AmazonQ
+	ClientOpenCode   = clientidentity.OpenCode
+	ClientGrok       = clientidentity.Grok
 	// ClientGoose is the client registry's "goose" identity, which has no
 	// generated CLI constant.
 	ClientGoose = "goose"
 
 	ClientClaudeDesktop = "claude-desktop"
 	ClientZed           = "zed"
-	ClientOpenCode      = "opencode"
 )
 
 type configFormat string
@@ -314,7 +315,7 @@ func walkResource(res aiEstateResourceSpec, top map[string]interface{}, src cata
 	case map[string]interface{}:
 		// Object shape, keyed by the record's own identity — cursor.yaml,
 		// claude_code.yaml, sourcegraph_cody.yaml: `mcpServers: {name: {...}}`.
-		return walkResourceObjectItems(res, typed, src, path)
+		return walkResourceObjectItems(res, ungroupedItems(typed, res.GroupKey), src, path)
 	case []interface{}:
 		// List shape — each element already carries its own identity field
 		// (continue_dev.yaml: `mcpServers: [{name: ..., command: ...}, ...]`,
@@ -329,6 +330,26 @@ func walkResource(res aiEstateResourceSpec, top map[string]interface{}, src cata
 	default:
 		return nil, 1
 	}
+}
+
+func ungroupedItems(items map[string]interface{}, groupKey string) map[string]interface{} {
+	group, ok := items[groupKey].(map[string]interface{})
+	if groupKey == "" || !ok {
+		return items
+	}
+	if _, isServer := group["type"].(string); isServer {
+		return items
+	}
+	out := make(map[string]interface{}, len(items)+len(group))
+	for name, entry := range items {
+		if name != groupKey {
+			out[name] = entry
+		}
+	}
+	for name, entry := range group {
+		out[name] = entry
+	}
+	return out
 }
 
 // walkResourceObjectItems is the object-shaped items_path case, unchanged

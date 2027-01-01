@@ -106,5 +106,13 @@
   "opencode__project.json": {
     "documented_format": "OpenCode project opencode.json (mcp object)",
     "provenance": "authored from documented config shape, not a recorded file from a real machine"
+  },
+  "grok__global.toml": {
+    "documented_format": "Grok config.toml ([mcp_servers.NAME] tables)",
+    "provenance": "authored from documented config shape, not a recorded file from a real machine"
+  },
+  "grok__project.toml": {
+    "documented_format": "Grok project config.toml ([mcp_servers.NAME] tables)",
+    "provenance": "authored from documented config shape, not a recorded file from a real machine"
   }
 }

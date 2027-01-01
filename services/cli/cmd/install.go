@@ -48,7 +48,7 @@ type installResult struct {
 
 func init() {
 	installCmd.Flags().BoolVar(&installAll, "all", false, "Configure every detected supported client (the default when --client is omitted)")
-	installCmd.Flags().StringVar(&installClient, "client", "", "Configure one client (claude-code, cursor, windsurf, vscode, codex, gemini, amazon-q)")
+	installCmd.Flags().StringVar(&installClient, "client", "", "Configure one client (claude-code, cursor, windsurf, vscode, codex, gemini, amazon-q, opencode, grok)")
 	installCmd.Flags().StringVar(&installConfig, "config", "", "MCP configuration profile to install (defaults to the selected global profile)")
 	installCmd.Flags().StringVar(&installScope, "scope", "global", "Configuration scope: global or managed")
 	installCmd.Flags().BoolVar(&installYes, "yes", false, "Confirm non-interactive installation")

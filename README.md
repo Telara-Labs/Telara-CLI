@@ -154,6 +154,11 @@ Generate credentials for environments where the CLI isn't available.
 | Cursor | ✓ | ✓ | ✓ |
 | Windsurf | ✓ | ✓ | ✓ |
 | VS Code | ✓ | ✓ (user profile) | ✓ |
+| Codex | ✓ | ✓ | ✓ |
+| Gemini CLI | ✓ | ✓ | ✓ |
+| Amazon Q | ✓ | ✓ | ✓ |
+| OpenCode | ✓ | ✓ | ✓ |
+| Grok | ✓ | ✓ | ✓ |
 
 ---
 

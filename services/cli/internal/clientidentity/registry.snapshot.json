@@ -38,13 +38,17 @@
       "id": "opencode",
       "display_name": "OpenCode",
       "logo_key": "opencode",
-      "kind": "client"
+      "kind": "client",
+      "cli_writer": "opencode",
+      "cli_symbol": "OpenCode"
     },
     {
       "id": "grok",
       "display_name": "Grok",
       "logo_key": "xai",
-      "kind": "client"
+      "kind": "client",
+      "cli_writer": "grok",
+      "cli_symbol": "Grok"
     },
     {
       "id": "vscode",

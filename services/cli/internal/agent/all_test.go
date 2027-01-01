@@ -14,6 +14,8 @@ func TestWriterByName(t *testing.T) {
 		{"codex", "codex"},
 		{"gemini", "gemini"},
 		{"amazon-q", "amazon-q"},
+		{"opencode", "opencode"},
+		{"grok", "grok"},
 	}
 	for _, tt := range tests {
 		w := WriterByName(tt.name)

@@ -10,6 +10,8 @@ func AllWriters() []AgentWriter {
 		NewCodexWriter(),
 		NewGeminiWriter(),
 		NewAmazonQWriter(),
+		NewOpenCodeWriter(),
+		NewGrokWriter(),
 	}
 }
 

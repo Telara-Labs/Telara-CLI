@@ -157,6 +157,8 @@ func userPathClass(rel string) string {
 		return "user_global:zed"
 	case rel == ".config/opencode/opencode.json", rel == ".config/opencode/opencode.jsonc":
 		return "user_global:opencode"
+	case rel == ".grok/config.toml":
+		return "user_global:grok"
 	case rel == ".config/opencode/skills":
 		return "user_global:opencode_skills"
 	default:
@@ -179,6 +181,7 @@ func isProjectPath(path string) bool {
 		"/.amazonq/mcp.json",
 		"/.zed/settings.json",
 		"/opencode.json",
+		"/.grok/config.toml",
 		"/opencode.jsonc",
 		"/.opencode/skills",
 		// Repo-local skills. A skill committed to a repository reaches every
