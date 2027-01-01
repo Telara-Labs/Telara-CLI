@@ -1,6 +1,8 @@
 package capture
 
 import (
+	"encoding/json"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -209,5 +211,34 @@ func TestBuildReports_BlockedOnlyIsNotAnUnmediatedAssertion(t *testing.T) {
 	}
 	if reports[0].Scopes[0].CollectionStatus != discovery.WireCollectionPartial {
 		t.Fatalf("%+v", reports[0].Scopes[0])
+	}
+}
+
+func TestBuildReports_CapturedServersMatchTheReportTheStackTestSubmits(t *testing.T) {
+	seen := time.Date(2026, 12, 9, 1, 0, 0, 0, time.UTC)
+	var obs []Observation
+	for _, host := range []string{"mcp-one.capture-e2e.example.com", "mcp-two.capture-e2e.example.com"} {
+		obs = append(obs, Observation{
+			Pair: Pair{
+				Host: host, Port: 443, ProcessIdentity: "sha256:" + strings.Repeat("ab", 32), ClientKind: "claude-code",
+				Class: "mcp", Protocol: "http", ServerURL: "https://" + host + "/mcp",
+			},
+			FirstSeen: seen, LastSeen: seen.Add(time.Hour), Connections: 2, Bytes: 15,
+		})
+	}
+	reports, err := BuildReports(discovery.CollectorIdentity{CollectorKind: "capture_proxy", InstallationKey: strings.Repeat("c4", 32)}, "2026-12-09", obs, 0, false)
+	if err != nil || len(reports) != 1 {
+		t.Fatalf("%d reports: %v", len(reports), err)
+	}
+	got, err := json.MarshalIndent(reports[0], "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.ReadFile("testdata/captured_mcp_servers.json")
+	if err != nil {
+		t.Fatalf("%v\nthe producer writes:\n%s", err, got)
+	}
+	if string(got) != strings.TrimSpace(string(want)) {
+		t.Fatalf("testdata/captured_mcp_servers.json is not what the producer writes:\n%s", got)
 	}
 }

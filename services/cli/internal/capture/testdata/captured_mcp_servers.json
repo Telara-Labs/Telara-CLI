@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "ai-estate-discovery-report/v1",
+  "collector": {
+    "collectorKind": "capture_proxy",
+    "collectorVersion": "",
+    "installationKey": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "nonHumanPrincipal": false
+  },
+  "scanId": "capture-2026-12-09-1",
+  "collectionStartedAt": "2026-12-09T00:00:00Z",
+  "collectionCompletedAt": "2026-12-09T00:00:00Z",
+  "scopes": [
+    {
+      "sourceScope": "capture_proxy:c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+      "providerNamespace": "capture_proxy",
+      "collectionStatus": "AI_ESTATE_COLLECTION_STATUS_PARTIAL",
+      "errorClass": "explicit_proxy_only"
+    }
+  ],
+  "resourceAssertions": [
+    {
+      "sourceScope": "capture_proxy:c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+      "sourceAssertionId": "capture/v1:2e18b42a010dc02e",
+      "providerNamespace": "capture_proxy",
+      "resourceKind": "AI_ESTATE_RESOURCE_KIND_MCP_SERVER_DEPLOYMENT",
+      "serverName": "mcp-one.capture-e2e.example.com",
+      "transport": "http",
+      "endpointHost": "mcp-one.capture-e2e.example.com",
+      "endpointIdentity": "https://mcp-one.capture-e2e.example.com/mcp",
+      "argCount": 0,
+      "credentialClass": "AI_ESTATE_CREDENTIAL_CLASS_UNKNOWN",
+      "controlState": "AI_ESTATE_CONTROL_STATE_DISCOVERED_UNMEDIATED",
+      "observedAt": "2026-12-09T02:00:00Z",
+      "observedProcessIdentity": "sha256:abababababababababababababababababababababababababababababababab",
+      "observedClientKind": "claude-code",
+      "observedFirstSeen": "2026-12-09T01:00:00Z",
+      "observedLastSeen": "2026-12-09T02:00:00Z",
+      "observedConnections": 2,
+      "observedBytes": 15,
+      "observedPort": 443,
+      "observedVia": "connect",
+      "observedProtocol": "http"
+    },
+    {
+      "sourceScope": "capture_proxy:c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+      "sourceAssertionId": "capture/v1:94c2dfc2129a9ca9",
+      "providerNamespace": "capture_proxy",
+      "resourceKind": "AI_ESTATE_RESOURCE_KIND_MCP_SERVER_DEPLOYMENT",
+      "serverName": "mcp-two.capture-e2e.example.com",
+      "transport": "http",
+      "endpointHost": "mcp-two.capture-e2e.example.com",
+      "endpointIdentity": "https://mcp-two.capture-e2e.example.com/mcp",
+      "argCount": 0,
+      "credentialClass": "AI_ESTATE_CREDENTIAL_CLASS_UNKNOWN",
+      "controlState": "AI_ESTATE_CONTROL_STATE_DISCOVERED_UNMEDIATED",
+      "observedAt": "2026-12-09T02:00:00Z",
+      "observedProcessIdentity": "sha256:abababababababababababababababababababababababababababababababab",
+      "observedClientKind": "claude-code",
+      "observedFirstSeen": "2026-12-09T01:00:00Z",
+      "observedLastSeen": "2026-12-09T02:00:00Z",
+      "observedConnections": 2,
+      "observedBytes": 15,
+      "observedPort": 443,
+      "observedVia": "connect",
+      "observedProtocol": "http"
+    }
+  ]
+}
