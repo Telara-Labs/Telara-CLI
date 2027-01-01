@@ -697,3 +697,16 @@ func TestApplyGuardStatesLeavesUnknownWhenNotProven(t *testing.T) {
 		}
 	}
 }
+
+func TestOrdinaryNamesEndingInSkAreReportedAsWritten(t *testing.T) {
+	for _, name := range []string{"risk-assessment", "task-planner", "Flask-deploy", "help_desk-triage", "disk-cleanup"} {
+		if got := safeSkillReportName(name, "sha256:0123456789abcdef"); got != name {
+			t.Errorf("%s reported as %s", name, got)
+		}
+	}
+	for _, name := range []string{"sk-accidental-name", "notes sk-live-abcdefgh", "key_SK-proj-abcdefgh"} {
+		if got := safeSkillReportName(name, "sha256:0123456789abcdef"); got != "redacted-skill-0123456789ab" {
+			t.Errorf("%s reported as %s", name, got)
+		}
+	}
+}

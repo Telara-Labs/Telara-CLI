@@ -2,6 +2,7 @@ package discovery
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -450,19 +451,19 @@ func skillSourceAssertionID(scopeKey, skillName, sourceLocationKey string) strin
 	return fmt.Sprintf("%s|%s|%s", scopeKey, skillName, sourceLocationKey)
 }
 
-// Keep this conservative client-side predicate aligned with knowledge-service
-// aiEstateLooksSensitive. It is not the authority: the service checks again.
+var secretKeyInText = regexp.MustCompile(`(?:^|[^A-Za-z0-9])[sS][kK]-`)
+
 func aiEstateReportValueLooksSensitive(value string) bool {
 	lower := strings.ToLower(strings.TrimSpace(value))
 	for _, marker := range []string{
 		"bearer ", "basic ", "token=", "secret=", "password=", "apikey=", "api_key=",
-		"private_key", "-----begin ", "xoxb-", "xoxp-", "sk-", "ghp_", "github_pat_", "authorization:",
+		"private_key", "-----begin ", "xoxb-", "xoxp-", "ghp_", "github_pat_", "authorization:",
 	} {
 		if strings.Contains(lower, marker) {
 			return true
 		}
 	}
-	return false
+	return secretKeyInText.MatchString(value)
 }
 
 // CoverageSummary is what the /ai-estate coverage rail needs in order to state
