@@ -13,6 +13,7 @@ import (
 
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/api"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/discovery"
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/version"
 )
 
 func TestSendReports_KeepsObservationsWhenUploadFails(t *testing.T) {
@@ -46,6 +47,9 @@ func TestSendReports_KeepsObservationsWhenUploadFails(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].Scopes[0].CollectionStatus != discovery.WireCollectionPartial || len(got[0].ResourceAssertions) != 1 {
 		t.Fatalf("%+v", got)
+	}
+	if got[0].Collector.CollectorVersion != version.Version || got[0].ResourceAssertions[0].CredentialClass != discovery.WireCredentialUnknown {
+		t.Fatalf("the gateway refuses a report without these: %+v", got[0])
 	}
 	left, _, _ = store.Snapshot()
 	if len(left) != 1 {

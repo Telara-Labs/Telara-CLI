@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- AI servers and model services seen by `telara capture` now reach the AI Estate page. Every upload was refused before, because the report left out the program version and the credential class. (TENG-4300)
 - `telara login` and `telara install` now set up OpenCode and Grok. Setup for OpenCode stops with the file name when an `opencode.jsonc` entry would win over it. `telara scan` reads the MCP servers of Grok, and those OpenCode 2 writes under `mcp.servers`. Blocking a server, taking out a stored credential and the local guard now cover that form too. (TENG-4607)
 - Claude Code sessions in two containers no longer share one session name in Telara, which made them look like a single session that could not message itself. Run `telara install` again in each container to get it. (TENG-4607)
 - Agent sessions in Claude Code, Codex, OpenCode and other clients can message each other through Telara. Ask any connected agent to turn on agent messaging, once, and it is on for all your sessions. Setup on macOS and Linux now also tells Telara which Claude Code session is calling. Run `telara login` again to get it. (TENG-4607)

@@ -6,6 +6,7 @@ import (
 
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/api"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/discovery"
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/version"
 )
 
 // SendReports builds the partial pages for the stored day and hands them to
@@ -20,8 +21,9 @@ func (s *ObservedStore) SendReports(installationKey string, upload func([]discov
 	}
 	obs, dropped, overflow := s.Snapshot()
 	reports, err := BuildReports(discovery.CollectorIdentity{
-		CollectorKind:   "capture_proxy",
-		InstallationKey: installationKey,
+		CollectorKind:    "capture_proxy",
+		CollectorVersion: version.Version,
+		InstallationKey:  installationKey,
 	}, s.day, obs, dropped, overflow)
 	if err != nil {
 		return err
