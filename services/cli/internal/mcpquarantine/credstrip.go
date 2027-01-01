@@ -502,7 +502,7 @@ func stripFile(homeDir string, f discovery.MCPConfigFile, strips []CredentialStr
 	if err != nil {
 		return unhandled("", "the file is not a JSON object ("+err.Error()+"); no credential in it was checked, and it was left unchanged"), nil
 	}
-	itemsRaw, ok := doc.get(f.ItemsKey)
+	itemsRaw, ok := itemsAt(doc, f.ItemsKey)
 	if !ok || string(bytes.TrimSpace(itemsRaw)) == "null" {
 		return nil, nil // read whole: the file has no servers
 	}
@@ -524,6 +524,9 @@ func stripFile(homeDir string, f discovery.MCPConfigFile, strips []CredentialStr
 	changed := false
 	for _, key := range items.keys() {
 		raw, _ := items.get(key)
+		if f.IsGroup(key, raw) {
+			continue
+		}
 		entry, _ := parseObject(raw)
 		cands := entryCandidates(entry)
 		matches := matchCandidates(cands, strips)
@@ -575,7 +578,9 @@ func stripFile(homeDir string, f discovery.MCPConfigFile, strips []CredentialStr
 	if !changed {
 		return actions, nil
 	}
-	doc.set(f.ItemsKey, items.encode())
+	if err := setItemsAt(doc, f.ItemsKey, items.encode()); err != nil {
+		return actions, fmt.Errorf("%s: %w", f.Path, err)
+	}
 	if err := writeFileAtomic(f.Path, doc.encode()); err != nil {
 		return actions, fmt.Errorf("rewrite %s (the credential records are kept and the next scan retries): %w", f.Path, err)
 	}
@@ -686,7 +691,7 @@ func restoreOne(rec CredentialRecord, recPath string, strips []CredentialStrip) 
 	if err != nil {
 		return conflict("the file is no longer a JSON object")
 	}
-	itemsRaw, ok := doc.get(rec.ItemsKey)
+	itemsRaw, ok := itemsAt(doc, rec.ItemsKey)
 	if !ok {
 		return conflict("the servers object is gone")
 	}
@@ -731,7 +736,9 @@ func restoreOne(rec CredentialRecord, recPath string, strips []CredentialStrip) 
 			return nil, fmt.Errorf("%s %s: %w", rec.Path, rec.Server, err)
 		}
 		items.set(rec.Server, entry.compact())
-		doc.set(rec.ItemsKey, items.encode())
+		if err := setItemsAt(doc, rec.ItemsKey, items.encode()); err != nil {
+			return nil, fmt.Errorf("%s %s: %w", rec.Path, rec.Server, err)
+		}
 		if err := writeFileAtomic(rec.Path, doc.encode()); err != nil {
 			return nil, fmt.Errorf("rewrite %s: %w", rec.Path, err)
 		}

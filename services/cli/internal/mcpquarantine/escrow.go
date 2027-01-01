@@ -264,7 +264,7 @@ func RestoreFromEscrow(homeDir, clientID, itemsKey, key string, entry json.RawMe
 		return act, fmt.Errorf("%s is not a JSON object: %w", target.Path, err)
 	}
 	items := &object{}
-	if raw, ok := doc.get(itemsKey); ok {
+	if raw, ok := itemsAt(doc, itemsKey); ok {
 		if items, err = parseObject(raw); err != nil {
 			return act, fmt.Errorf("%s %s is not an object", target.Path, itemsKey)
 		}
@@ -274,7 +274,9 @@ func RestoreFromEscrow(homeDir, clientID, itemsKey, key string, entry json.RawMe
 		return act, nil
 	}
 	items.set(key, entry)
-	doc.set(itemsKey, items.encode())
+	if err := setItemsAt(doc, itemsKey, items.encode()); err != nil {
+		return act, fmt.Errorf("%s: %w", target.Path, err)
+	}
 	if err := os.MkdirAll(filepath.Dir(target.Path), 0o700); err != nil {
 		return act, err
 	}

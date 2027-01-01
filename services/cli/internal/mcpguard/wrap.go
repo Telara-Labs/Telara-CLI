@@ -386,7 +386,18 @@ type edit struct {
 }
 
 func rewriteJSON(f discovery.MCPConfigFile, data []byte, apply change) ([]byte, []ServerState, error) {
-	paths := [][]string{{f.ItemsKey}}
+	paths := [][]string{discovery.ItemsKeyPath(f.ItemsKey)}
+	if len(paths[0]) > 1 {
+		parents, _, err := mcpquarantine.ObjectSpans(data, paths[0][:len(paths[0])-1])
+		if err != nil {
+			return data, nil, nil
+		}
+		for _, p := range parents {
+			if p.Key == paths[0][len(paths[0])-1] && discovery.IsServerEntry(p.Value) {
+				return data, nil, nil
+			}
+		}
+	}
 	if f.ClientID == discovery.ClientClaudeCode && !f.Project {
 		projects, found, err := mcpquarantine.ObjectSpans(data, []string{"projects"})
 		if err != nil {
@@ -409,6 +420,9 @@ func rewriteJSON(f discovery.MCPConfigFile, data []byte, apply change) ([]byte, 
 			continue
 		}
 		for _, e := range entries {
+			if f.IsGroup(e.Key, e.Value) {
+				continue
+			}
 			members, _, err := mcpquarantine.ObjectSpans(data, append(append([]string{}, path...), e.Key))
 			if err != nil {
 				states = append(states, ServerState{Client: f.ClientID, Path: f.Path, Server: e.Key, Reason: "the entry is not an object"})

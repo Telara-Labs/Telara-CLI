@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -93,17 +94,21 @@ func jsoncFindObject(data []byte, key string) ([]byte, []byte, jsoncObject, erro
 	if err != nil {
 		return nil, nil, jsoncObject{}, err
 	}
-	outer, err := jsoncParseObject(norm, 0)
+	found, err := jsoncParseObject(norm, 0)
 	if err != nil {
 		return nil, nil, jsoncObject{}, err
 	}
-	for _, m := range outer.members {
-		if m.key == key {
-			o, e := jsoncParseObject(norm[m.valueStart:m.end], m.valueStart)
-			return clean, norm, o, e
+	for depth, name := range discovery.ItemsKeyPath(key) {
+		at := slices.IndexFunc(found.members, func(m jsoncMember) bool { return m.key == name })
+		if at < 0 || (depth > 0 && discovery.IsServerEntry(found.members[at].value)) {
+			return nil, nil, jsoncObject{}, fmt.Errorf("%w: %q", errJSONCObjectMissing, key)
+		}
+		m := found.members[at]
+		if found, err = jsoncParseObject(norm[m.valueStart:m.end], m.valueStart); err != nil {
+			return clean, norm, found, err
 		}
 	}
-	return nil, nil, jsoncObject{}, fmt.Errorf("%w: %q", errJSONCObjectMissing, key)
+	return clean, norm, found, nil
 }
 func jsoncRemove(data, clean []byte, o jsoncObject, idx int) []byte {
 	m := o.members[idx]
@@ -184,7 +189,7 @@ func quarantineJSONC(home string, f discovery.MCPConfigFile, data []byte, blocke
 		index := -1
 		var name string
 		for i, member := range obj.members {
-			if n, hit := blockedEntry(member.key, jsonEntryAddress(member.value), blocked); hit {
+			if n, hit := blockedEntry(member.key, jsonEntryAddress(member.value), blocked); hit && !f.IsGroup(member.key, member.value) {
 				index, name = i, n
 				break
 			}

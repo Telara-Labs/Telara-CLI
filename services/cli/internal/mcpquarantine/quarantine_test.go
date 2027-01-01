@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"gitlab.com/telara-labs/telara-cli/services/cli/internal/discovery"
 )
 
 const claudeJSON = `{
@@ -550,5 +552,76 @@ func TestLiftingOneOfTwoBlocksKeepsTheEntryOut(t *testing.T) {
 	data, err := os.ReadFile(path)
 	if err != nil || strings.Contains(string(data), "[mcp_servers.Linear]") {
 		t.Fatalf("the other block still applies: %s %v", data, err)
+	}
+}
+
+func compactJSON(t *testing.T, text string) string {
+	t.Helper()
+	_, clean, err := discovery.CleanJSONC([]byte(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v any
+	if err := json.Unmarshal(clean, &v); err != nil {
+		t.Fatal(err)
+	}
+	return mustJSON(v)
+}
+
+func TestOpenCodeGroupedServersAreTakenOutAndPutBack(t *testing.T) {
+	const bad, good = `{"type":"remote","url":"https://bad.example/mcp"}`, `{"type":"local","command":["good"]}`
+	for name, c := range map[string]struct {
+		body, left string
+		blocked    string
+		taken      int
+	}{
+		"grouped by name":      {`{"mcp":{"servers":{"bad":` + bad + `,"good":` + good + `}}}`, `{"mcp":{"servers":{"good":` + good + `}}}`, "bad", 1},
+		"grouped by address":   {`{"mcp":{"servers":{"bad":` + bad + `,"good":` + good + `}}}`, `{"mcp":{"servers":{"good":` + good + `}}}`, "bad.example", 1},
+		"in both forms":        {`{"mcp":{"bad":` + bad + `,"servers":{"bad":` + bad + `}}}`, `{"mcp":{"servers":{}}}`, "bad", 2},
+		"group is not a name":  {`{"mcp":{"servers":{"good":` + good + `}}}`, `{"mcp":{"servers":{"good":` + good + `}}}`, "servers", 0},
+		"server named servers": {`{"mcp":{"servers":` + bad + `,"good":` + good + `}}`, `{"mcp":{"good":` + good + `}}`, "servers", 1},
+	} {
+		for _, file := range []string{"opencode.json", "opencode.jsonc"} {
+			t.Run(name+" "+file, func(t *testing.T) {
+				home := t.TempDir()
+				path := filepath.Join(home, ".config", "opencode", file)
+				body := c.body
+				if strings.HasSuffix(file, "c") {
+					body = "// kept\n" + body
+				}
+				write(t, path, body)
+				acts, err := Sync(home, map[string]bool{c.blocked: true}, time.Now())
+				if err != nil || len(acts) != c.taken {
+					t.Fatalf("actions %+v, %v, want %d", acts, err, c.taken)
+				}
+				if got := compactJSON(t, mustRead(t, path)); got != compactJSON(t, c.left) {
+					t.Fatalf("left %s", got)
+				}
+				if acts, err = Sync(home, nil, time.Now()); err != nil || len(acts) != c.taken {
+					t.Fatalf("restore %+v %v", acts, err)
+				}
+				restored := mustRead(t, path)
+				if compactJSON(t, restored) != compactJSON(t, c.body) || strings.Contains(body, "kept") != strings.Contains(restored, "kept") {
+					t.Fatalf("restored %s", restored)
+				}
+			})
+		}
+	}
+}
+
+func TestOpenCodeRestoreKeepsAServerThatTookTheGroupsName(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".config", "opencode", "opencode.json")
+	write(t, path, `{"mcp":{"servers":{"bad":{"type":"local","command":["bad"]}}}}`)
+	if _, err := Sync(home, map[string]bool{"bad": true}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	now := `{"mcp":{"servers":{"type":"local","command":["mine"]}}}`
+	write(t, path, now)
+	if _, err := Sync(home, nil, time.Now()); err == nil || !strings.Contains(err.Error(), "stays quarantined") {
+		t.Fatalf("err = %v", err)
+	}
+	if mustRead(t, path) != now {
+		t.Fatalf("changed: %s", mustRead(t, path))
 	}
 }

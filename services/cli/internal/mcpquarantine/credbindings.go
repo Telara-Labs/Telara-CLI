@@ -113,7 +113,7 @@ func CredentialBindings(homeDir string, strips []CredentialStrip) ([]discovery.C
 			complete = false
 			continue
 		}
-		raw, ok := doc.get(f.ItemsKey)
+		raw, ok := itemsAt(doc, f.ItemsKey)
 		if !ok || strings.TrimSpace(string(raw)) == "null" {
 			continue
 		}
@@ -124,6 +124,9 @@ func CredentialBindings(homeDir string, strips []CredentialStrip) ([]discovery.C
 		}
 		for _, key := range items.keys() {
 			v, _ := items.get(key)
+			if f.IsGroup(key, v) {
+				continue
+			}
 			entry, err := parseObject(v)
 			if err != nil {
 				complete = false

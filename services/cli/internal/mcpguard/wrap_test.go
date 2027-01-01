@@ -3,6 +3,7 @@ package mcpguard
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -117,5 +118,26 @@ func TestWrapAndRestoreCommandListAndCommentedSettings(t *testing.T) {
 		if err != nil || string(got) != body {
 			t.Errorf("%s not restored: %q %v", path, got, err)
 		}
+	}
+}
+
+func TestWrapAndRestoreOpenCodeServersInBothForms(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	path := filepath.Join(home, ".config", "opencode", "opencode.json")
+	body := `{"mcp":{"one":{"type":"local","command":["npx","one"]},"servers":{"two":{"type":"local","command":["npx","two"]}}}}`
+	put(t, path, body)
+	states, err := Wrap(home, cwd, "/usr/local/bin/telara")
+	if err != nil || len(states) != 2 || !states[0].Guarded || !states[1].Guarded {
+		t.Fatalf("%+v %v", states, err)
+	}
+	wrapped, err := os.ReadFile(path)
+	if err != nil || strings.Count(string(wrapped), `"guard"`) != 2 {
+		t.Fatalf("%s %v", wrapped, err)
+	}
+	if _, err := Restore(home, cwd); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != body {
+		t.Fatalf("restored %s %v", got, err)
 	}
 }

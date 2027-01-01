@@ -1,6 +1,7 @@
 package discovery
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,7 +18,32 @@ type MCPConfigFile struct {
 	ItemsKey string
 	// IDField is "_key" when servers are keyed by name, else the entry field
 	// that names a server in a list (set for YAML files only).
-	IDField string
+	IDField  string
+	GroupKey string
+}
+
+const itemsKeySeparator = "/"
+
+func ItemsKeyPath(itemsKey string) []string { return strings.Split(itemsKey, itemsKeySeparator) }
+
+func IsServerEntry(raw json.RawMessage) bool {
+	var entry struct {
+		Type *string `json:"type"`
+	}
+	return json.Unmarshal(raw, &entry) == nil && entry.Type != nil
+}
+
+func (f MCPConfigFile) IsGroup(key string, raw json.RawMessage) bool {
+	return f.GroupKey != "" && key == f.GroupKey && !IsServerEntry(raw)
+}
+
+func (f MCPConfigFile) withGroup() []MCPConfigFile {
+	if f.GroupKey == "" {
+		return []MCPConfigFile{f}
+	}
+	group := f
+	group.ItemsKey, group.GroupKey = f.ItemsKey+itemsKeySeparator+f.GroupKey, ""
+	return []MCPConfigFile{f, group}
 }
 
 // ProjectQuarantinableMCPFiles returns object-keyed JSON and TOML candidates in the
@@ -48,7 +74,7 @@ func ProjectQuarantinableMCPFiles(projectDir string) []MCPConfigFile {
 					continue
 				}
 				seen[k] = true
-				out = append(out, MCPConfigFile{ClientID: src.ClientID, Path: path, ItemsKey: res.ItemsPath, Project: true})
+				out = append(out, MCPConfigFile{ClientID: src.ClientID, Path: path, ItemsKey: res.ItemsPath, GroupKey: res.GroupKey, Project: true}.withGroup()...)
 			}
 		}
 	}
@@ -88,7 +114,7 @@ func QuarantinableMCPFiles(homeDir string) []MCPConfigFile {
 					continue
 				}
 				seen[identity] = true
-				out = append(out, MCPConfigFile{ClientID: src.ClientID, Path: path, ItemsKey: res.ItemsPath})
+				out = append(out, MCPConfigFile{ClientID: src.ClientID, Path: path, ItemsKey: res.ItemsPath, GroupKey: res.GroupKey}.withGroup()...)
 			}
 		}
 	}
@@ -139,7 +165,9 @@ func UnhandledMCPFiles(homeDir, projectDir string) []MCPConfigFile {
 				default:
 					path = resolveConfigPath(raw)
 				}
-				add(MCPConfigFile{ClientID: src.ClientID, Path: path, ItemsKey: res.ItemsPath, IDField: res.IDField})
+				for _, f := range (MCPConfigFile{ClientID: src.ClientID, Path: path, ItemsKey: res.ItemsPath, GroupKey: res.GroupKey, IDField: res.IDField}).withGroup() {
+					add(f)
+				}
 			}
 		}
 	}

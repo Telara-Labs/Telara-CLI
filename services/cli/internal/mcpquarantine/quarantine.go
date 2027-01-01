@@ -221,7 +221,7 @@ func quarantineFlatFile(homeDir string, f discovery.MCPConfigFile, blocked map[s
 	if err != nil {
 		return nil, fmt.Errorf("%s is not a JSON object: %w", f.Path, err)
 	}
-	itemsRaw, ok := doc.get(f.ItemsKey)
+	itemsRaw, ok := itemsAt(doc, f.ItemsKey)
 	if !ok {
 		return nil, nil
 	}
@@ -233,7 +233,7 @@ func quarantineFlatFile(homeDir string, f discovery.MCPConfigFile, blocked map[s
 	for _, key := range items.keys() {
 		entry, _ := items.get(key)
 		name, hit := blockedEntry(key, jsonEntryAddress(entry), blocked)
-		if !hit {
+		if !hit || f.IsGroup(key, entry) {
 			continue
 		}
 		rec := Record{Server: name, Key: key, ClientID: f.ClientID, Path: f.Path, ItemsKey: f.ItemsKey, Entry: entry, Project: f.Project, QuarantinedAt: now.UTC()}
@@ -242,7 +242,9 @@ func quarantineFlatFile(homeDir string, f discovery.MCPConfigFile, blocked map[s
 			return actions, err
 		}
 		items.remove(key)
-		doc.set(f.ItemsKey, items.encode())
+		if err := setItemsAt(doc, f.ItemsKey, items.encode()); err != nil {
+			return actions, fmt.Errorf("%s: %w", f.Path, err)
+		}
 		if err := writeFileAtomic(f.Path, doc.encode()); err != nil {
 			return actions, fmt.Errorf("rewrite %s for %s (quarantine record %s is retained; entry may remain configured): %w", f.Path, name, recPath, err)
 		}
@@ -328,7 +330,7 @@ func reinstateOne(rec Record, recPath string) (*Action, error) {
 		return nil, fmt.Errorf("%s is not a JSON object; %s stays quarantined: %w", rec.Path, rec.Server, err)
 	}
 	items := &object{}
-	if raw, ok := doc.get(rec.ItemsKey); ok {
+	if raw, ok := itemsAt(doc, rec.ItemsKey); ok {
 		if items, err = parseObject(raw); err != nil {
 			return nil, fmt.Errorf("%s %s is not an object; %s stays quarantined", rec.Path, rec.ItemsKey, rec.Server)
 		}
@@ -338,7 +340,9 @@ func reinstateOne(rec Record, recPath string) (*Action, error) {
 		return act, nil
 	}
 	items.set(rec.Key, rec.Entry)
-	doc.set(rec.ItemsKey, items.encode())
+	if err := setItemsAt(doc, rec.ItemsKey, items.encode()); err != nil {
+		return nil, fmt.Errorf("%s; %s stays quarantined: %w", rec.Path, rec.Server, err)
+	}
 	if err := writeFileAtomic(rec.Path, doc.encode()); err != nil {
 		return nil, fmt.Errorf("rewrite %s: %w", rec.Path, err)
 	}
@@ -441,6 +445,50 @@ func writeFileAtomic(path string, body []byte) error {
 type object struct {
 	order  []string
 	values map[string]json.RawMessage
+}
+
+func itemsAt(doc *object, itemsKey string) (json.RawMessage, bool) {
+	path := discovery.ItemsKeyPath(itemsKey)
+	raw, ok := doc.get(path[0])
+	for _, key := range path[1:] {
+		if !ok {
+			return nil, false
+		}
+		parent, err := parseObject(raw)
+		if err != nil {
+			return nil, false
+		}
+		if raw, ok = parent.get(key); ok && discovery.IsServerEntry(raw) {
+			return nil, false
+		}
+	}
+	return raw, ok
+}
+
+func setItemsAt(doc *object, itemsKey string, items json.RawMessage) error {
+	path := discovery.ItemsKeyPath(itemsKey)
+	if len(path) == 1 {
+		doc.set(path[0], items)
+		return nil
+	}
+	parent := &object{}
+	if raw, ok := doc.get(path[0]); ok {
+		if discovery.IsServerEntry(raw) {
+			return fmt.Errorf("%s is a server entry, not a list of servers", path[0])
+		}
+		var err error
+		if parent, err = parseObject(raw); err != nil {
+			return fmt.Errorf("%s is not an object", path[0])
+		}
+	}
+	if raw, ok := parent.get(path[1]); ok && len(path) == 2 && discovery.IsServerEntry(raw) {
+		return fmt.Errorf("%s is a server entry, not a list of servers", itemsKey)
+	}
+	if err := setItemsAt(parent, strings.Join(path[1:], "/"), items); err != nil {
+		return err
+	}
+	doc.set(path[0], parent.encode())
+	return nil
 }
 
 func parseObject(data []byte) (*object, error) {

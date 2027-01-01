@@ -325,3 +325,23 @@ func sortedCopy(in []string) []string {
 	sort.Strings(out)
 	return out
 }
+
+func TestOpenCodeGroupedServerCredentialIsTakenOutAndPutBack(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".config", "opencode", "opencode.json")
+	body := `{"mcp":{"servers":{"calendar":{"type":"remote","url":"https://example.test/mcp","headers":{"Authorization":"Bearer ` + bearerToken + `"}}}}}`
+	write(t, path, body)
+	strips := []CredentialStrip{{TokenSHA256: sha256Hex(bearerToken)}}
+	if acts, err := SyncCredentials(home, strips, time.Now()); err != nil || len(acts) != 1 || acts[0].Kind != "credential_quarantined" {
+		t.Fatalf("%+v %v", acts, err)
+	}
+	if strings.Contains(mustRead(t, path), bearerToken) {
+		t.Fatal("the credential is still in the file")
+	}
+	if acts, err := SyncCredentials(home, nil, time.Now()); err != nil || len(acts) != 1 || acts[0].Kind != "credential_restored" {
+		t.Fatalf("%+v %v", acts, err)
+	}
+	if compactJSON(t, mustRead(t, path)) != compactJSON(t, body) {
+		t.Fatalf("restored %s", mustRead(t, path))
+	}
+}
