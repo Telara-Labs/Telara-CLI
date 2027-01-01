@@ -184,7 +184,7 @@ func quarantineJSONC(home string, f discovery.MCPConfigFile, data []byte, blocke
 		index := -1
 		var name string
 		for i, member := range obj.members {
-			if n, hit := blockedName(member.key, blocked); hit {
+			if n, hit := blockedEntry(member.key, jsonEntryAddress(member.value), blocked); hit {
 				index, name = i, n
 				break
 			}

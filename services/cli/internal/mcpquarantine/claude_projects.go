@@ -52,7 +52,8 @@ func quarantineClaudeProjects(home string, f discovery.MCPConfigFile, blocked ma
 				return actions, fmt.Errorf("%s: invalid MCP servers for project %q: %w", f.Path, projectKey, err)
 			}
 			for _, key := range servers.keys() {
-				if name, hit := blockedName(key, blocked); hit && selectedKey == "" {
+				entry, _ := servers.get(key)
+				if name, hit := blockedEntry(key, jsonEntryAddress(entry), blocked); hit && selectedKey == "" {
 					selectedProject, selectedKey, selectedName = projectKey, key, name
 				}
 			}

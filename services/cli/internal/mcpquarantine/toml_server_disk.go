@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pelletier/go-toml/v2"
 	"gitlab.com/telara-labs/telara-cli/services/cli/internal/discovery"
 )
 
@@ -22,9 +23,15 @@ func quarantineTOML(home string, f discovery.MCPConfigFile, data []byte, blocked
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
+	var doc map[string]any
+	if err := toml.Unmarshal(data, &doc); err != nil {
+		return nil, fmt.Errorf("%s cannot be quarantined: %w", f.Path, err)
+	}
+	servers, _ := doc[f.ItemsKey].(map[string]any)
 	var actions []Action
 	for _, key := range keys {
-		name, hit := blockedName(key, blocked)
+		fields, _ := servers[key].(map[string]any)
+		name, hit := blockedEntry(key, discovery.EntryAddress(fields), blocked)
 		if !hit {
 			continue
 		}
@@ -48,7 +55,7 @@ func quarantineTOML(home string, f discovery.MCPConfigFile, data []byte, blocked
 }
 
 func validateTOMLRecord(rec Record) error {
-	if rec.Server == "" || rec.Key == "" || rec.Server != strings.ToLower(rec.Key) || rec.ClientID == "" || rec.Path == "" || rec.ItemsKey == "" || rec.TOMLMember == "" || yamlMarkerToken(rec.TOMLToken) != nil || rec.TOMLToken != yamlRecordToken(rec.Path, rec.ItemsKey, rec.Key) || rec.YAMLMember != "" || rec.YAMLToken != "" || rec.YAMLIDField != "" || rec.ProjectKey != "" || rec.JSONCMember != "" {
+	if rec.Server == "" || rec.Key == "" || !recordServerMatches(rec) || rec.ClientID == "" || rec.Path == "" || rec.ItemsKey == "" || rec.TOMLMember == "" || yamlMarkerToken(rec.TOMLToken) != nil || rec.TOMLToken != yamlRecordToken(rec.Path, rec.ItemsKey, rec.Key) || rec.YAMLMember != "" || rec.YAMLToken != "" || rec.YAMLIDField != "" || rec.ProjectKey != "" || rec.JSONCMember != "" {
 		return fmt.Errorf("TOML quarantine record has incomplete or inconsistent identity")
 	}
 	return nil

@@ -20,7 +20,11 @@ func quarantineYAML(home string, f discovery.MCPConfigFile, data []byte, blocked
 	}
 	var actions []Action
 	for _, entry := range entries {
-		name, hit := blockedName(entry.Name, blocked)
+		var fields map[string]any
+		if err := entry.Node.Decode(&fields); err != nil {
+			return actions, fmt.Errorf("%s: read server %q: %w", f.Path, entry.Name, err)
+		}
+		name, hit := blockedEntry(entry.Name, discovery.EntryAddress(fields), blocked)
 		if !hit {
 			continue
 		}
@@ -49,7 +53,7 @@ func yamlRecordToken(path, itemsKey, key string) string {
 }
 
 func validateYAMLRecord(rec Record) error {
-	if rec.Server == "" || rec.Key == "" || rec.Server != strings.ToLower(rec.Key) || rec.ClientID == "" || rec.Path == "" || rec.ItemsKey == "" || rec.YAMLMember == "" || rec.YAMLIDField == "" || yamlMarkerToken(rec.YAMLToken) != nil || rec.YAMLToken != yamlRecordToken(rec.Path, rec.ItemsKey, rec.Key) {
+	if rec.Server == "" || rec.Key == "" || !recordServerMatches(rec) || rec.ClientID == "" || rec.Path == "" || rec.ItemsKey == "" || rec.YAMLMember == "" || rec.YAMLIDField == "" || yamlMarkerToken(rec.YAMLToken) != nil || rec.YAMLToken != yamlRecordToken(rec.Path, rec.ItemsKey, rec.Key) {
 		return fmt.Errorf("YAML quarantine record has incomplete or inconsistent identity")
 	}
 	return nil

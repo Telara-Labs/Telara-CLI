@@ -498,3 +498,57 @@ func mustJSON(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
 }
+
+func TestBlockedHostTakesOutOnlyEntriesAtThatAddress(t *testing.T) {
+	home := t.TempDir()
+	t.Chdir(t.TempDir())
+	files := map[string]string{
+		filepath.Join(home, ".cursor", "mcp.json"):              `{"mcpServers": {"Linear": {"url": "https://MCP.linear.app:443/mcp"}, "linear-docs": {"url": "https://docs.linear.app/mcp"}, "notes": {"command": "notes", "env": {"API": "https://mcp.linear.app"}}}}`,
+		filepath.Join(home, ".codex", "config.toml"):            "[mcp_servers.tickets]\nurl = \"https://mcp.linear.app/mcp\"\n\n[mcp_servers.keep]\nurl = \"https://docs.linear.app/mcp\"\n",
+		filepath.Join(home, ".continue", "config.yaml"):         "mcpServers:\n  - name: tickets\n    url: https://mcp.linear.app/mcp\n  - name: keep\n    url: https://docs.linear.app/mcp\n",
+		filepath.Join(home, ".config", "amp", "settings.jsonc"): "// mine\n{\"amp.mcpServers\":{\"tickets\":{\"url\":\"https://mcp.linear.app/mcp\"},\"keep\":{\"url\":\"https://docs.linear.app/mcp\"}}}",
+	}
+	for path, body := range files {
+		write(t, path, body)
+	}
+	actions, err := Sync(home, map[string]bool{"mcp.linear.app": true}, time.Now())
+	if err != nil || len(actions) != len(files) {
+		t.Fatalf("one entry per file should leave: %v %v", actions, err)
+	}
+	for path := range files {
+		data, err := os.ReadFile(path)
+		if err != nil || strings.Contains(strings.ToLower(string(data)), "mcp.linear.app/mcp") || strings.Contains(string(data), "MCP.linear.app") {
+			t.Fatalf("%s still configures the blocked address: %s %v", path, data, err)
+		}
+		if !strings.Contains(string(data), "docs.linear.app") {
+			t.Fatalf("%s lost a server at another address: %s", path, data)
+		}
+	}
+	actions, err = Sync(home, nil, time.Now())
+	if err != nil || len(actions) != len(files) {
+		t.Fatalf("every entry should come back: %v %v", actions, err)
+	}
+	for path := range files {
+		data, _ := os.ReadFile(path)
+		if !strings.Contains(strings.ToLower(string(data)), "mcp.linear.app") {
+			t.Fatalf("%s was not restored: %s", path, data)
+		}
+	}
+}
+
+func TestLiftingOneOfTwoBlocksKeepsTheEntryOut(t *testing.T) {
+	home := t.TempDir()
+	t.Chdir(t.TempDir())
+	path := filepath.Join(home, ".codex", "config.toml")
+	write(t, path, "[mcp_servers.Linear]\nurl = \"https://mcp.linear.app/mcp\"\n")
+	if _, err := Sync(home, map[string]bool{"linear": true, "mcp.linear.app": true}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Sync(home, map[string]bool{"mcp.linear.app": true}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || strings.Contains(string(data), "[mcp_servers.Linear]") {
+		t.Fatalf("the other block still applies: %s %v", data, err)
+	}
+}

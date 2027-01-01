@@ -716,6 +716,13 @@ func ValidateJSONValue(decoder *json.Decoder, depth int) error {
 }
 func isJSONSpace(c byte) bool { return c == ' ' || c == '\n' || c == '\r' || c == '\t' }
 
+func EntryAddress(entry map[string]interface{}) string {
+	if address := stringValue(entry, "url"); address != "" {
+		return address
+	}
+	return stringValue(entry, "uri")
+}
+
 func discoverServer(name string, entry map[string]interface{}) DiscoveredServer {
 	command := stringValue(entry, "command")
 	if command == "" {
@@ -730,10 +737,7 @@ func discoverServer(name string, entry map[string]interface{}) DiscoveredServer 
 		command, args = stringValue(nested, "path"), stringSliceValue(nested, "args")
 		nestedEnv = stringMapValue(nested, "env")
 	}
-	rawURL := stringValue(entry, "url")
-	if rawURL == "" {
-		rawURL = stringValue(entry, "uri") // Goose
-	}
+	rawURL := EntryAddress(entry)
 	headers := stringMapValue(entry, "headers")
 	for key, value := range stringMapValue(entry, "http_headers") {
 		headers[key] = value

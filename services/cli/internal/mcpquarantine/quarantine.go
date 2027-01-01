@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -93,12 +94,39 @@ func ParseBlocklist(value string) (map[string]bool, error) {
 	return out, nil
 }
 
-// blockedName is the blocklist name a local key matches: the gateway names a
-// server in lowercase, so the local key is compared case-insensitively and
-// otherwise exactly. A key that differs in any other way is not touched.
-func blockedName(key string, blocked map[string]bool) (string, bool) {
-	name := strings.ToLower(key)
-	return name, blocked[name]
+func blockedEntry(key, address string, blocked map[string]bool) (string, bool) {
+	if name := strings.ToLower(key); blocked[name] {
+		return name, true
+	}
+	parsed, err := url.Parse(address)
+	if err != nil {
+		return "", false
+	}
+	if host := strings.ToLower(parsed.Hostname()); blockHost(host) && blocked[host] {
+		return host, true
+	}
+	return "", false
+}
+
+func blockHost(name string) bool {
+	if !strings.Contains(name, ".") || strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".") {
+		return false
+	}
+	return !strings.ContainsFunc(name, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '.' || r == '-')
+	})
+}
+
+func recordServerMatches(rec Record) bool {
+	return rec.Server != "" && (rec.Server == strings.ToLower(rec.Key) || blockHost(rec.Server))
+}
+
+func jsonEntryAddress(raw json.RawMessage) string {
+	var entry map[string]any
+	if json.Unmarshal(raw, &entry) != nil {
+		return ""
+	}
+	return discovery.EntryAddress(entry)
 }
 
 // Sync quarantines every blocked server in the user's MCP files and reinstates
@@ -136,10 +164,26 @@ func Sync(homeDir string, blocked map[string]bool, now time.Time) ([]Action, err
 			}
 		}
 	}
-	a, err := reinstate(homeDir, blocked)
-	actions = append(actions, a...)
+	restored, err := reinstate(homeDir, blocked)
+	actions = append(actions, restored...)
 	if err != nil {
 		errs = append(errs, err)
+	}
+	changed := map[string]bool{}
+	for _, action := range restored {
+		if action.Kind == "reinstated" {
+			changed[action.Path] = true
+		}
+	}
+	for _, f := range files {
+		if !changed[f.Path] {
+			continue
+		}
+		again, err := quarantineFile(homeDir, f, blocked, now)
+		actions = append(actions, again...)
+		if err != nil {
+			errs = append(errs, err)
+		}
 	}
 	return actions, errors.Join(errs...)
 }
@@ -187,11 +231,11 @@ func quarantineFlatFile(homeDir string, f discovery.MCPConfigFile, blocked map[s
 	}
 	var actions []Action
 	for _, key := range items.keys() {
-		name, hit := blockedName(key, blocked)
+		entry, _ := items.get(key)
+		name, hit := blockedEntry(key, jsonEntryAddress(entry), blocked)
 		if !hit {
 			continue
 		}
-		entry, _ := items.get(key)
 		rec := Record{Server: name, Key: key, ClientID: f.ClientID, Path: f.Path, ItemsKey: f.ItemsKey, Entry: entry, Project: f.Project, QuarantinedAt: now.UTC()}
 		recPath, err := writeRecord(homeDir, rec)
 		if err != nil {
