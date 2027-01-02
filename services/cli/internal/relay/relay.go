@@ -168,19 +168,15 @@ func (r *Relay) Run(ctx context.Context, clientIn io.Reader, clientOut io.Writer
 	stats.Latencies = r.latencies
 	r.mu.Unlock()
 
+	var exitErr *exec.ExitError
+	if errors.As(waitErr, &exitErr) {
+		return stats, fmt.Errorf("relay: server exited: %w", errors.Join(waitErr, upErr, downErr))
+	}
 	if upErr != nil {
 		return stats, upErr
 	}
 	if downErr != nil {
 		return stats, downErr
-	}
-	// A server that exits non-zero after a clean relay is a server problem, not
-	// a relay problem, but the spike must surface it rather than report success.
-	if waitErr != nil {
-		var exitErr *exec.ExitError
-		if errors.As(waitErr, &exitErr) {
-			return stats, fmt.Errorf("relay: server exited: %w", waitErr)
-		}
 	}
 	return stats, nil
 }

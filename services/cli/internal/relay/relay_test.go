@@ -322,10 +322,17 @@ func TestRelaySurvivesServerFailure(t *testing.T) {
 	// A "server" that exits immediately without answering.
 	relay := &Relay{Command: "sh", Args: []string{"-c", "exit 3"}, ServerStderr: &bytes.Buffer{}}
 	var out bytes.Buffer
+	clientIn, clientWriter := io.Pipe()
+	defer clientIn.Close()
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := relay.Run(ctx, strings.NewReader(session(t.TempDir())), &out)
+		time.Sleep(500 * time.Millisecond)
+		_, _ = io.WriteString(clientWriter, session(t.TempDir()))
+		_ = clientWriter.Close()
+	}()
+	go func() {
+		_, err := relay.Run(ctx, clientIn, &out)
 		done <- err
 	}()
 
