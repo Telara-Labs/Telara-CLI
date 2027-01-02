@@ -1,6 +1,7 @@
 package capture
 
 import (
+	"bufio"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -13,6 +14,7 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"net/http"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -30,6 +32,10 @@ func TestDialExplicit_RefusesAFailedConnectAndDoesNotDialTheTarget(t *testing.T)
 			return
 		}
 		defer conn.Close()
+		if _, err := http.ReadRequest(bufio.NewReader(conn)); err != nil {
+			t.Errorf("the proxy received no CONNECT request: %v", err)
+			return
+		}
 		_, _ = io.WriteString(conn, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
 	}()
 	var dialed []string
