@@ -238,7 +238,7 @@ func TestBuildReports_CapturedServersMatchTheReportTheStackTestSubmits(t *testin
 	if err != nil {
 		t.Fatalf("%v\nthe producer writes:\n%s", err, got)
 	}
-	if string(got) != strings.TrimSpace(string(want)) {
+	if string(got) != strings.TrimSpace(strings.ReplaceAll(string(want), "\r\n", "\n")) {
 		t.Fatalf("testdata/captured_mcp_servers.json is not what the producer writes:\n%s", got)
 	}
 }
